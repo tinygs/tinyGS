@@ -30,6 +30,8 @@ void displayShowStaMode(bool ap);
 void displayUpdate();
 void displayTurnOff();
 void displayNextFrame();
+bool displayAutoOffEnabled();
+bool displayWake();   // returns true if the display was asleep and has been turned back on
 
 extern Status status;
 

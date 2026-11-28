@@ -29,7 +29,7 @@
 //04/08/2023
 #include "../BitCode/BitCode.h"
 
-#define CHECK_ERROR(errCode) if (errCode != RADIOLIB_ERR_NONE) { Log::console(PSTR("Radio failed, code %d\n Check that the configuration is valid for your board"), errCode);status.radio_error=errCode; return errCode; }
+#define CHECK_ERROR(errCode) { int16_t _e = (errCode); if (_e != RADIOLIB_ERR_NONE) { Log::console(PSTR("Radio failed, code %d (Radio.cpp:%d, %s %s @ %.4f MHz)\n Check that the configuration is valid for your board"), _e, __LINE__, status.modeminfo.satellite, status.modeminfo.modem_mode, status.modeminfo.frequency); status.radio_error=_e; return _e; } }
 
 bool received = false;
 bool eInterrupt = true;
@@ -56,6 +56,15 @@ void Radio::init()
   board_t board;
   if (!ConfigManager::getInstance().getBoardConfig(board))
     return;
+
+#if CONFIG_IDF_TARGET_ESP32S3
+  if (ConfigManager::getInstance().getBoard() == LIGHTTRACKER_PLUS_V1) {   // LightTracker Plus: E22-400M30S is powered through GPIO21
+    Log::console(PSTR("[SX1268] Enable radio VCC (GPIO21)... "));
+    pinMode(21, OUTPUT);
+    digitalWrite(21, HIGH);
+    delay(100);
+  }
+#endif
 
   spi.begin(board.L_SCK, board.L_MISO, board.L_MOSI, board.L_NSS);
 

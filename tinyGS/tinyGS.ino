@@ -377,7 +377,10 @@ void checkButton()
   else {
     unsigned long elapsedTime = millis() - buttPressedStart;
     if (elapsedTime > 30 && elapsedTime < 1000) // short press
-      displayNextFrame();
+    {
+      if (!displayWake())   // first press only wakes a sleeping display
+        displayNextFrame();
+    }
     buttPressedStart = 0;
   }
 }
