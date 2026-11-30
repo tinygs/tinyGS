@@ -689,7 +689,7 @@ void MQTT_Client::manageMQTTData(char *topic, uint8_t *payload, unsigned int len
     
     if (!isValidFrequency(board.L_radio, doc["freq"]))
     {
-      Log::consoleAsync(PSTR("ERROR: Invalid frequency. Ignoring."));
+      Log::consoleAsync(PSTR("ERROR: Invalid frequency %.4f MHz for this radio. Ignoring."), doc["freq"].as<float>());
       return;
     }
     ModemInfo &m = status.modeminfo;
@@ -717,7 +717,7 @@ void MQTT_Client::manageMQTTData(char *topic, uint8_t *payload, unsigned int len
     
     if (!isValidFrequency(board.L_radio, doc["freq"]))
     {
-      Log::consoleAsync(PSTR("ERROR: Invalid frequency. Ignoring."));
+      Log::consoleAsync(PSTR("ERROR: Invalid frequency %.4f MHz for this radio. Ignoring."), doc["freq"].as<float>());
       return;
     }
  

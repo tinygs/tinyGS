@@ -49,6 +49,10 @@ int graphVal = 1;
 int delta = 1;
 uint8_t oldOledBright = -1; // to force brightness update on first run
 
+#define DISPLAY_AUTO_OFF_MS 60000   // boards with displayAutoOffEnabled(): screen off after 60 s, button wakes it
+unsigned long displayLastWake = 0;
+bool displaySleeping = false;
+
 void displayInit()
 {
   board_t board;
@@ -369,9 +373,37 @@ void displayUpdate()
   }
 
   if (oledBright) {
+    if (displayAutoOffEnabled()) {
+      if (!displaySleeping && millis() - displayLastWake > DISPLAY_AUTO_OFF_MS) {
+        display->displayOff();       // save battery
+        displaySleeping = true;
+      }
+      if (displaySleeping)
+        return;
+    }
     // Update the UI if screen is on
     ui->update();
   }
+}
+
+bool displayAutoOffEnabled()
+{
+#if CONFIG_IDF_TARGET_ESP32S3
+  return ConfigManager::getInstance().getBoard() == LIGHTTRACKER_PLUS_V1;   // battery powered board
+#else
+  return false;
+#endif
+}
+
+bool displayWake()
+{
+  displayLastWake = millis();
+  if (!displaySleeping)
+    return false;
+  displaySleeping = false;
+  if (ConfigManager::getInstance().getOledBright())
+    display->displayOn();
+  return true;
 }
 
 void displayTurnOff()
