@@ -179,7 +179,6 @@ void ConfigManager::handleRoot()
 
   s.replace("{v}", FPSTR(TITLE_TEXT));
 
-  server.sendHeader("Content-Length", String(s.length()));
   server.send(200, "text/html; charset=UTF-8", s);
 }
 
@@ -342,7 +341,6 @@ void ConfigManager::handleDashboard()
 
   s.replace("{v}", FPSTR(TITLE_TEXT));
 
-  server.sendHeader("Content-Length", String(s.length()));
   server.send(200, "text/html; charset=UTF-8", s);
 }
 
@@ -603,7 +601,6 @@ void ConfigManager::handleRestart()
 
   s.replace("{v}", FPSTR(TITLE_TEXT));
 
-  server.sendHeader("Content-Length", String(s.length()));
   server.send(200, "text/html; charset=UTF-8", s);
   delay(100);
   ESP.restart();
