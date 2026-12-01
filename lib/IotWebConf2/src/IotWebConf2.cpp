@@ -388,7 +388,6 @@ void IotWebConf2::handleConfig(WebRequestWrapper* webRequestWrapper)
     }
     page += htmlFormatProvider->getEnd();
 
-    webRequestWrapper->sendHeader("Content-Length", String(page.length()));
     webRequestWrapper->send(200, "text/html; charset=UTF-8", page);
   }
 }
@@ -458,7 +457,6 @@ void IotWebConf2::handleNotFound(WebRequestWrapper* webRequestWrapper)
       "Cache-Control", "no-cache, no-store, must-revalidate");
   webRequestWrapper->sendHeader("Pragma", "no-cache");
   webRequestWrapper->sendHeader("Expires", "-1");
-  webRequestWrapper->sendHeader("Content-Length", String(message.length()));
   webRequestWrapper->send(404, "text/plain", message);
 }
 
