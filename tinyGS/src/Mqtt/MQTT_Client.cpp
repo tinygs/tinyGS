@@ -909,6 +909,15 @@ void MQTT_Client::manageMQTTData(char* topic, uint8_t* payload, unsigned int len
     return;
   }
 
+  if (!strcmp(command, commandSetPassword)) {
+    uint16_t passResult = manageSetPassword((char*)payload, length);
+    if (passResult == 0) {
+      LOG_CONSOLE(PSTR("Web console password updated, restarting..."));
+      ESP.restart(); // never returns
+    }
+    result = passResult; // fall through to publish the error ack
+  }
+
   if (!strcmp(command, commandGetAdvParameters)) {
     sendAdvParameters();
     result = 0;
@@ -968,6 +977,27 @@ void MQTT_Client::manageSetName(char* payload, size_t payload_len) {
       }
     }
   }
+}
+
+uint16_t MQTT_Client::manageSetPassword(char* payload, size_t payload_len) {
+  StaticJsonDocument<96> doc;
+  DeserializationError error = deserializeJson(doc, payload, payload_len);
+
+  if (error || !doc.is<JsonObject>() || !doc.containsKey("pass") || !doc["pass"].is<const char*>()) {
+    LOG_DEBUG(PSTR("set_password: invalid payload"));
+    return 1;
+  }
+
+  const char* pass = doc["pass"];
+  size_t len = strlen(pass);
+  if (len < 8 || len > 32 || len >= ConfigStore::getInstance().apPasswordLen()) {
+    LOG_DEBUG(PSTR("set_password: invalid length"));
+    return 2;
+  }
+
+  ConfigStore::getInstance().setApPassword(pass); // persists to NVS
+  LOG_CONSOLE(PSTR("Web console password updated"));
+  return 0;
 }
 
 void MQTT_Client::manageSatPosOled(char* payload, size_t payload_len) {

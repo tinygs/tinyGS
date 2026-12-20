@@ -484,6 +484,17 @@ bool ConnectionManager::connectWiFi(const char* ssid, const char* password, unsi
   // Stop AP if running
   stopAP();
 
+  // Power the station off before applying credentials: an in-flight connection
+  // attempt makes the driver refuse the new configuration ("sta is connecting,
+  // cannot set config"), which is common right after boot.
+  // Only when the driver is already running: on a board that has not started
+  // WiFi yet (fresh config), disconnect() fails with ESP_ERR_WIFI_NOT_INIT
+  // and, with the Arduino 3.x core, the connection that follows never
+  // reports WL_CONNECTED.
+  if (WiFi.getMode() != WIFI_OFF) {
+    WiFi.disconnect(true);
+  }
+
   // Use EthWiFiManager to connect WiFi
   EthWiFiManager::WiFiConfig wifiCfg;
   wifiCfg.ssid     = ssid;

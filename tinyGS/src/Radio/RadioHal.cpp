@@ -680,7 +680,6 @@ int16_t RadioHal<LR2021>::begin(float freq, float bw, uint8_t sf, uint8_t cr, ui
     if (gain > 0) {
         state = radio->setRxBoostedGainMode(true);
     }
-    
     return state;
 }
 

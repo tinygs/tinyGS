@@ -65,10 +65,20 @@ void TinyGSImprov::set_error (improv::Error error) {
 
 std::vector<std::string> TinyGSImprov::getLocalUrl () {
     ConnectionManager& cm = ConnectionManager::getInstance();
+    // Improv onboarding (WiFi connection and backend registration) relies on
+    // the default console password, which is not a secret. If the console uses
+    // another one (e.g. the one the server assigns when the station is
+    // registered), announce the URL without a password so it is not exposed.
+    const char* apPassword = globalConfigStore->getApPassword();
+    String auth = "admin";
+    if (strcmp (apPassword, DEFAULT_AP_PASSWORD) == 0) {
+        auth += ":";
+        auth += apPassword;
+    }
     return {
       // URL where user can finish onboarding or use device
       // Recommended to use website hosted by device
-      String ("http://admin:12345678@" + cm.getLocalIP().toString () + "/").c_str ()
+      String ("http://" + auth + "@" + cm.getLocalIP().toString () + "/").c_str ()
     };
 }
 
@@ -76,7 +86,7 @@ bool TinyGSImprov::connectWifi (std::string ssid, std::string password) {
     ConnectionManager& cm = ConnectionManager::getInstance();
 
     // Use ConnectionManager to connect WiFi via EthWiFiManager
-    // Timeout = MAX_ATTEMPTS * 250ms = 5 seconds
+    // Timeout = MAX_ATTEMPTS * 250ms
     unsigned long timeoutMs = (unsigned long)MAX_ATTEMPTS_WIFI_CONNECTION * 250;
     if (!cm.connectWiFi(ssid.c_str(), password.c_str(), timeoutMs)) {
         Serial.println("Failed to connect to wifi...");
@@ -84,6 +94,22 @@ bool TinyGSImprov::connectWifi (std::string ssid, std::string password) {
     }
 
     set_state (improv::STATE_PROVISIONED);
+
+    // The console password must be set BEFORE announcing the URL over Improv:
+    // getLocalUrl only includes it when it is the default one.
+    char* apPassword = globalConfigStore->apPasswordBuffer();
+    size_t apPasswordLength = globalConfigStore->apPasswordLen();
+    if (apPassword[0] == '\0') {
+        strncpy (apPassword, DEFAULT_AP_PASSWORD, apPasswordLength - 1);
+        apPassword[apPasswordLength - 1] = '\0';
+        Serial.println("AP password was empty");
+    }
+    if (strcmp (apPassword, DEFAULT_AP_PASSWORD) == 0) {
+        Serial.printf ("AP password: %s\n", apPassword);
+    } else {
+        Serial.println ("AP password: <hidden>");
+    }
+
     std::vector<uint8_t> data = improv::build_rpc_response (improv::WIFI_SETTINGS, getLocalUrl (), false);
     send_response (data);
 
@@ -96,20 +122,9 @@ bool TinyGSImprov::connectWifi (std::string ssid, std::string password) {
         strncpy (stationName, "TinyGS_Improv", stationNameLength);
         Serial.println("Station name was empty");
     }
-    char* apPassword = globalConfigStore->apPasswordBuffer();
-    int apPasswordLength = globalConfigStore->apPasswordLen();
-    Serial.printf("AP password: %s\n", apPassword);
-    if (strncmp (apPassword, "", apPasswordLength) == 0) {
-        strncpy (apPassword, "12345678", apPasswordLength);
-        Serial.println("AP password was empty");
-    }
     globalConfigStore->save();
     delay (100);
     ESP.restart ();
-    // Connection state is now managed by ConnectionManager
-    // if (onConnectedCb != NULL) {
-    //     onConnectedCb ();
-    // }
 
     return true;
 }
@@ -212,17 +227,36 @@ void TinyGSImprov::onErrorCallback (improv::Error err) {
     Log::console(PSTR("[Improv] Error 0x%02X"), (uint8_t)err);
 }
 
+void TinyGSImprov::expirePartialFrame () {
+    if (improvBufferPosition > 0 &&
+        millis () - improvLastByteAt > PARTIAL_FRAME_TIMEOUT_MS) {
+        improvBufferPosition = 0;
+    }
+}
+
 void TinyGSImprov::handleImprovPacket () {
     while (Serial.available () > 0) {
         uint8_t b = Serial.read ();
+        improvLastByteAt = millis ();
 
         if (parse_improv_serial_byte (improvBufferPosition, b, improvBuffer,
                                       std::bind (&TinyGSImprov::onCommandCallback, this, _1),
                                       std::bind (&TinyGSImprov::onErrorCallback, this, _1)) &&
             (improvBufferPosition < IMPROV_BUFFER_SIZE)) { // Avoid buffer overflow
                 improvBuffer[improvBufferPosition++] = b;
+                // frame complete (10 bytes header+checksum plus payload): reset and
+                // hand the remaining bytes back to the serial dispatcher
+                if (improvBufferPosition >= 10 &&
+                    improvBufferPosition == 10 + improvBuffer[8]) {
+                    improvBufferPosition = 0;
+                    break;
+                }
+        } else if (b == 'I') {
+            improvBuffer[0] = b; // frame aborted mid-way: resync on a fresh magic byte
+            improvBufferPosition = 1;
         } else {
             improvBufferPosition = 0;
+            break; // not part of an improv frame: let the dispatcher handle it
         }
     }
 }

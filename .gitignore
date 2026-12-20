@@ -2,15 +2,21 @@
 
 .pio
 
+.cache/
+__pycache__/
+tests/hil/reports/
 scripts/
 tinyGS/tinyGS.ino.cpp
 .aider*
 .env
 .vscode/*
+.agents/
 context_portal
-memvidagentmemory.instructions.md
+.github/skills/
+.github/prompts/
 
 *.bin
+.claude/*
+.state/
+**/build
 
-.github/prompts
-.github/skills

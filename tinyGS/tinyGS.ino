@@ -1,5 +1,5 @@
 /***********************************************************************
-  tinyGS.ini - GroundStation firmware
+  tinyGS.ino - GroundStation firmware
   
   Copyright (C) 2020 -2021 @G4lile0, @gmag12 and @dev_4m1g0
 
@@ -86,7 +86,7 @@
 #include <Wire.h>
 
 
-#if  RADIOLIB_VERSION_MAJOR != (0x07) || RADIOLIB_VERSION_MINOR != (0x07) || RADIOLIB_VERSION_PATCH != (0x01) || RADIOLIB_VERSION_EXTRA != (0x00)
+#if  RADIOLIB_VERSION_MAJOR != (0x07) || RADIOLIB_VERSION_MINOR != (0x08) || RADIOLIB_VERSION_PATCH != (0x01) || RADIOLIB_VERSION_EXTRA != (0x00)
 #error "You are not using the correct version of RadioLib please copy TinyGS/lib/RadioLib on Arduino/libraries"
 #endif
 
@@ -139,6 +139,10 @@ void setup()
 #else
   setCpuFrequencyMhz(240);
 #endif
+  // Large TX buffer: the boot log is emitted in a burst and the default buffer
+  // (256 B) fills up and `Log` truncates lines with "...", losing evidence
+  // (e.g. the radio banner).
+  Serial.setTxBufferSize(4096);
   Serial.begin(115200);
   // Give the serial monitor time to connect before any important log output.
   // 3 s is enough for a human to open the monitor; the 10-s migration wait
@@ -518,8 +522,9 @@ void checkButton()
 void handleSerial() {
   while (Serial.available() > 0) {
     yield();
+    improvWiFi.expirePartialFrame();
     byte next = Serial.peek();
-    if (next == 'I') {
+    if (next == 'I' || improvWiFi.isParsing()) {
       improvWiFi.handleImprovPacket();
     } else {
       handleRawSerial();
@@ -551,6 +556,10 @@ void handleRawSerial()
         ESP.restart();
         break;
       case 'p':
+        if (!radio.isReady()) {
+          LOG_CONSOLE(PSTR("Radio is not initialized. Configure the board first."));
+          break;
+        }
         if (!configStore.getAllowTx()) {
           Log::console(PSTR("Radio transmission is not allowed by config! Check your config on the web panel and make sure transmission is allowed by local regulations"));
           break;
