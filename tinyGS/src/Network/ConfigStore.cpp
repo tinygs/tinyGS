@@ -67,6 +67,7 @@ void ConfigStore::initBoardTable() {
   _boards[i].ethMOSI = 11;
   _boards[i].ethSCK = 13;
   i++;
+  _boards[i++] = {0x3c, 18, 17, 21, 0, 37, RADIO_SX1268, 7, UNUSED_PIN, 33, 34, 8, 3, 6, 5, 0.0f, UNUSED_PIN, UNUSED_PIN, "433 Mhz EBYTE EoRa-PI V1 SX1268"};                              // 8: EORA_PI_V1_SX1268
 #elif CONFIG_IDF_TARGET_ESP32C3
   _boards[i++] = {0x3c, 0, 1, UNUSED_PIN, 20, 21, RADIO_SX1262, 8, UNUSED_PIN, 3, 4, 5, 6, 7, 10, 1.6f, UNUSED_PIN, UNUSED_PIN, "433MHz HELTEC LORA32 HT-CT62 SX1262"};
   _boards[i++] = {0x3c, 0, 1, UNUSED_PIN, 20, 21, RADIO_SX1278, 8, 4, UNUSED_PIN, UNUSED_PIN, 5, 6, 7, 10, 0.0f, UNUSED_PIN, UNUSED_PIN, "Custom ESP32-C3 433MHz SX1278"};
@@ -487,6 +488,14 @@ bool ConfigStore::migrateFromEEPROM() {
               (_mqttPass[0] ? "(set)" : "(empty)"));
 
   readEepromField(blob, 369, 3, _board, sizeof(_board));
+#if CONFIG_IDF_TARGET_ESP32S3
+  // Legacy (ConfigManager) S3 index 6 is the EoRa-PI V1 SX1268; here index 6
+  // is HELTEC_WSL_V3 and the EoRa-PI was appended at EORA_PI_V1_SX1268.
+  if (!strcmp(_board, "6")) {
+    itoa(EORA_PI_V1_SX1268, _board, 10);
+    LOG_CONSOLE(PSTR("[Migration]   board 6 (EoRa-PI V1) remapped to %s"), _board);
+  }
+#endif
   LOG_CONSOLE(PSTR("[Migration]   board        (off=369, len= 3): \"%s\""),
               _board);
 
