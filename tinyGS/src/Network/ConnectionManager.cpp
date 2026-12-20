@@ -484,15 +484,22 @@ bool ConnectionManager::connectWiFi(const char* ssid, const char* password, unsi
   // Stop AP if running
   stopAP();
 
-  // Power the station off before applying credentials: an in-flight connection
-  // attempt makes the driver refuse the new configuration ("sta is connecting,
-  // cannot set config"), which is common right after boot.
+  // Leave the current network before applying the new credentials. Going
+  // through EthWiFiManager::disableWiFi() also turns off auto-reconnect (both
+  // the library's and the Arduino core's), so neither re-joins the old network
+  // while the new configuration is applied; an in-flight connection attempt
+  // would make the driver refuse it ("sta is connecting, cannot set config").
   // Only when the driver is already running: on a board that has not started
   // WiFi yet (fresh config), disconnect() fails with ESP_ERR_WIFI_NOT_INIT
   // and, with the Arduino 3.x core, the connection that follows never
   // reports WL_CONNECTED.
   if (WiFi.getMode() != WIFI_OFF) {
-    WiFi.disconnect(true);
+    _ewm.disableWiFi();
+    unsigned long leaveStart = millis();
+    while (WiFi.status() == WL_CONNECTED && millis() - leaveStart < 2000) {
+      delay(50);
+    }
+    delay(100); // let the STA_DISCONNECTED event settle
   }
 
   // Use EthWiFiManager to connect WiFi
@@ -501,10 +508,11 @@ bool ConnectionManager::connectWiFi(const char* ssid, const char* password, unsi
   wifiCfg.password = password;
   _ewm.enableWiFi(wifiCfg);
 
-  // Poll for connection (blocking — used by Improv provisioning flow)
+  // Poll for connection (blocking — used by Improv provisioning flow).
+  // Only a connection to the requested network counts.
   unsigned long start = millis();
   while (millis() - start < timeoutMs) {
-    if (_ewm.status() == WL_CONNECTED) {
+    if (_ewm.status() == WL_CONNECTED && WiFi.SSID() == ssid) {
       // Wait for DHCP to assign a valid IP
       for (int i = 0; i < 20 && (uint32_t)_ewm.getWiFiIP() == 0; i++) {
         delay(250);
@@ -514,8 +522,21 @@ bool ConnectionManager::connectWiFi(const char* ssid, const char* password, unsi
     delay(250);
   }
 
-  // Failed — disable WiFi so it doesn't keep retrying
-  _ewm.disableWiFi();
+  LOG_CONSOLE(PSTR("[NET] Could not connect to '%s' (status %d, associated to '%s')"),
+              ssid, (int)WiFi.status(), WiFi.SSID().c_str());
+
+  // Failed — go back to the stored network, if any, so the station is not
+  // left offline; otherwise disable WiFi so it doesn't keep retrying.
+  ConfigStore& cfg = ConfigStore::getInstance();
+  if (strlen(cfg.getWifiSSID()) > 0) {
+    _ewm.disableWiFi();
+    EthWiFiManager::WiFiConfig storedCfg;
+    storedCfg.ssid     = cfg.getWifiSSID();
+    storedCfg.password = cfg.getWifiPassword();
+    _ewm.enableWiFi(storedCfg);
+  } else {
+    _ewm.disableWiFi();
+  }
   return false;
 }
 
