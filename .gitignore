@@ -19,3 +19,4 @@ context_portal
 *.bin
 .claude/*
 .state/
+**/build
