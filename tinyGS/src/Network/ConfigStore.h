@@ -42,7 +42,7 @@ constexpr auto MQTT_PASS_LENGTH = 31;
 constexpr auto TEMPLATE_LEN = 768;
 constexpr auto MODEM_LEN = 512;
 constexpr auto ADVANCED_LEN = 256;
-constexpr auto AP_PASSWORD_LENGTH = 32;
+constexpr auto AP_PASSWORD_LENGTH = 33; // 32 chars + NUL, same as IotWebConf
 constexpr auto WIFI_SSID_LENGTH = 33;
 constexpr auto WIFI_PASS_LENGTH = 65;
 
@@ -223,7 +223,7 @@ public:
   void        setLon(const char* v);
 
   // ---- Timezone ----
-  const char* getTZ()                const { return _tz[0] ? _tz + 3 : ""; } // skip 3-digit prefix
+  const char* getTZ()                const { return strlen(_tz) > 3 ? _tz + 3 : "GMT0"; } // skip 3-digit prefix; never read past the end
   const char* getTZRaw()             const { return _tz; }
   void        setTZ(const char* v);
 
