@@ -25,6 +25,8 @@ ConnectionManager::ConnectionManager() {}
 
 void ConnectionManager::init() {
   ConfigStore& cfg = ConfigStore::getInstance();
+  // Must exist before EthWiFiManager starts: events can fire during begin().
+  if (!_notifyQueue) _notifyQueue = xQueueCreate(16, sizeof(PendingNotify));
   // Always initialise EthWiFiManager first — this runs esp_netif_init() /
   // esp_event_loop_create_default() which are prerequisites for ANY network
   // operation (WiFi, Ethernet, DNS, httpd sockets …).
@@ -370,6 +372,9 @@ void ConnectionManager::onEthEvent(EthWiFiManager::Event event, IPAddress ip) {
 void ConnectionManager::loop() {
   // EthWiFiManager is event-driven via ESP-IDF event loop - no loop() call needed
 
+  // Deliver observer notifications queued by the event handlers.
+  dispatchNotifications();
+
   // Keep DNS running while AP is active (covers both AP_MODE and the grace
   // period after connectivity is restored).
   if (_ewm.isAPActive())
@@ -589,20 +594,37 @@ void ConnectionManager::unregisterObserver(INetworkAware* obs) {
 }
 
 void ConnectionManager::notifyConnected(IPAddress ip, ActiveInterface iface) {
-  for (auto* obs : _observers) {
-    obs->onConnected(ip, iface);
-  }
+  enqueueNotify(NotifyKind::CONNECTED, iface, ip);
 }
 
 void ConnectionManager::notifyDisconnected() {
-  for (auto* obs : _observers) {
-    obs->onDisconnected();
-  }
+  enqueueNotify(NotifyKind::DISCONNECTED, ActiveInterface::NONE, IPAddress());
 }
 
 void ConnectionManager::notifyInterfaceChanged(ActiveInterface iface, IPAddress ip) {
-  for (auto* obs : _observers) {
-    obs->onInterfaceChanged(iface, ip);
+  enqueueNotify(NotifyKind::INTERFACE_CHANGED, iface, ip);
+}
+
+void ConnectionManager::enqueueNotify(NotifyKind kind, ActiveInterface iface, IPAddress ip) {
+  PendingNotify n{kind, iface, (uint32_t)ip};
+  // Never block: this runs in the ESP-IDF event task.
+  if (!_notifyQueue || xQueueSend(_notifyQueue, &n, 0) != pdTRUE) {
+    ets_printf("[NET] notification queue full, event %u dropped\n", (unsigned)kind);
+  }
+}
+
+void ConnectionManager::dispatchNotifications() {
+  if (!_notifyQueue) return;
+  PendingNotify n;
+  while (xQueueReceive(_notifyQueue, &n, 0) == pdTRUE) {
+    IPAddress ip(n.ip);
+    for (auto* obs : _observers) {
+      switch (n.kind) {
+        case NotifyKind::CONNECTED:         obs->onConnected(ip, n.iface);        break;
+        case NotifyKind::DISCONNECTED:      obs->onDisconnected();                break;
+        case NotifyKind::INTERFACE_CHANGED: obs->onInterfaceChanged(n.iface, ip); break;
+      }
+    }
   }
 }
 

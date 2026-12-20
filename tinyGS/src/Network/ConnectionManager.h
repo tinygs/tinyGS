@@ -26,6 +26,8 @@
 #include "INetworkAware.h"
 #include "ConfigStore.h"
 #include <vector>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 
 enum class ConnState : uint8_t {
   DISCONNECTED = 0,
@@ -89,6 +91,18 @@ private:
   void setupAP();
   void startAlwaysAP();
   void onEthEvent(EthWiFiManager::Event event, IPAddress ip);
+  // Observer notifications are queued and delivered from loop(), never from
+  // the ESP-IDF event task: sys_evt has a 2 KB stack on Arduino 2.x and the
+  // observers (MQTT stop/start, web server) overflow it.
+  enum class NotifyKind : uint8_t { CONNECTED, DISCONNECTED, INTERFACE_CHANGED };
+  struct PendingNotify {
+    NotifyKind kind;
+    ActiveInterface iface;
+    uint32_t ip;
+  };
+  QueueHandle_t _notifyQueue = nullptr;
+  void enqueueNotify(NotifyKind kind, ActiveInterface iface, IPAddress ip);
+  void dispatchNotifications();
   void notifyConnected(IPAddress ip, ActiveInterface iface);
   void notifyDisconnected();
   void notifyInterfaceChanged(ActiveInterface iface, IPAddress ip);
