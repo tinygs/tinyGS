@@ -526,6 +526,11 @@ void handleSerial() {
     byte next = Serial.peek();
     if (next == 'I' || improvWiFi.isParsing()) {
       improvWiFi.handleImprovPacket();
+    } else if (next == '\n' || next == '\r') {
+      // Improv clients (improv-wifi sdk-serial-js) append '\n' to every packet.
+      // Passing it to handleRawSerial would wait 500 ms and drain the input,
+      // swallowing the client's next RPC and breaking device detection.
+      Serial.read();
     } else {
       handleRawSerial();
     }
