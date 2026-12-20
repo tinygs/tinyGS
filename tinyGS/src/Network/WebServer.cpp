@@ -632,7 +632,7 @@ esp_err_t TinyGSWebServer::handleConfig(httpd_req_t* req) {
     s += cfg.getThingName();
     s += F("'></div>");
     s += F("<div><label for='ap_pwd'>Password for this dashboard (user is <b>admin</b>)</label>");
-    s += F("<input type='password' id='ap_pwd' name='ap_pwd' maxlength='31' value='");
+    s += F("<input type='password' id='ap_pwd' name='ap_pwd' maxlength='32' value='");
     s += cfg.getApPassword();
     s += F("'></div></fieldset>");
     sc(s);
@@ -973,7 +973,7 @@ esp_err_t TinyGSWebServer::handleConfigPost(httpd_req_t* req) {
   cfg.setApPassword(getFormVal("ap_pwd").c_str());
   String wifiSsid = getFormVal("wifi_ssid");
   String wifiPass = getFormVal("wifi_pass");
-  LOG_CONSOLE(PSTR("[Config] Saving WiFi SSID: '%s'  password: '%s'"), wifiSsid.c_str(), wifiPass.c_str());
+  LOG_CONSOLE(PSTR("[Config] Saving WiFi SSID: '%s'  password: %s"), wifiSsid.c_str(), wifiPass.length() ? "(set)" : "(empty)");
   cfg.setWifiSSID(wifiSsid.c_str());
   cfg.setWifiPassword(wifiPass.c_str());
 
