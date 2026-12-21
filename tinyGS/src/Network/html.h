@@ -146,8 +146,9 @@ const char BOARD_WIZARD_HTML[] PROGMEM =
   "<tr><td style='padding:3px 5px'>SPI Bus</td><td colspan='3'>"
   "<select id='wespi' style='padding:2px'>"
 #if CONFIG_IDF_TARGET_ESP32S3
-  "<option value='0'>FSPI/SPI2</option>"
-  "<option value='1'>HSPI/SPI3 (default)</option>"
+  // Values are the ethSPI field as ConnectionManager reads it: 2=SPI2_HOST, 3=SPI3_HOST
+  "<option value='2'>FSPI/SPI2 (default)</option>"
+  "<option value='3'>HSPI/SPI3</option>"
 #else
   "<option value='2'>HSPI/SPI2 (default)</option>"
   "<option value='3'>VSPI/SPI3</option>"
@@ -245,7 +246,8 @@ const char BOARD_WIZARD_HTML[] PROGMEM =
   "sv('ww',gv('ethRST',255));sv('wx',gv('ethMISO',255));sv('wy',gv('ethMOSI',255));sv('wz',gv('ethSCK',255));"
 #if !defined(CONFIG_IDF_TARGET_ESP32C3)
 #if CONFIG_IDF_TARGET_ESP32S3
-  "sv('wespi',gv('ethSPI',1));"
+  // Firmware uses SPI3 only for ethSPI==3 and SPI2 otherwise (incl. 0/1 left by older UIs).
+  "sv('wespi',gv('ethSPI',2)==3?3:2);"
 #else
   "sv('wespi',gv('ethSPI',2));"
 #endif
@@ -333,7 +335,12 @@ const char BOARD_WIZARD_HTML[] PROGMEM =
   "}}"
   "if(!radioDis&&document.getElementById('ws').checked&&ni(v('wt'))!==255){"
   "var lsE=document.getElementById('wlspi'),esE=document.getElementById('wespi');"
+#if CONFIG_IDF_TARGET_ESP32S3
+  // Radio bus uses Arduino numbering (FSPI=0 → SPI2, HSPI=1 → SPI3); ethernet uses 2/3.
+  "var sharedBus=(!lsE||!esE||(lsE.value==='0'?'2':'3')===esE.value);"
+#else
   "var sharedBus=(!lsE||!esE||lsE.value===esE.value);"
+#endif
   "if(sharedBus){"
   "if(o.lMISO!==o.ethMISO||o.lMOSI!==o.ethMOSI||o.lSCK!==o.ethSCK){"
   "alert('Radio y Ethernet comparten el mismo bus SPI.\\nMISO, MOSI y SCK deben ser iguales en ambas secciones.');"
