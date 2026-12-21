@@ -224,6 +224,11 @@ void Radio::init()
 
 int16_t Radio::begin()
 {
+  status.radio_ready = false;
+  if (!radioHal) {
+    status.radio_error = RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
+    return RADIOLIB_ERR_CHIP_NOT_FOUND;
+  }
   // pinMode (25, OUTPUT); // OE6ISP relay control pin
   // digitalWrite(25,0); // OE6ISP
 
@@ -405,6 +410,7 @@ void Radio::disableInterrupt()
 
 void Radio::startRx()
 {
+  if (!radioHal) return;
   radioHal->setRxBoostedGainMode(true);
   // put module back to listen mode
   radioHal->startReceive();
@@ -422,6 +428,7 @@ void Radio::startRx()
 
  void Radio::currentRssi()
 {
+  if (!radioHal) return;
   // get current RSSI
   status.modeminfo.currentRssi = radioHal->getRSSI(false,true);
 
@@ -451,6 +458,7 @@ void Radio::setFrequency()
 
 int16_t Radio::sendTx(uint8_t *data, size_t length)
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   if (!ConfigStore::getInstance().getAllowTx())
   {
     LOG_ERROR(PSTR("TX disabled by config"));
@@ -481,6 +489,7 @@ int16_t Radio::sendTestPacket()
 
 int16_t Radio::moduleSleep()
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   return radioHal->sleep();
 }
 
@@ -876,6 +885,7 @@ void Radio::readState(int state)
 // remote
 int16_t Radio::remote_freq(char *payload, size_t payload_len)
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   float frequency = _atof(payload, payload_len);
   LOG_CONSOLE(PSTR("Set Frequency: %.3f MHz"), frequency);
 
@@ -905,6 +915,7 @@ int16_t Radio::remote_freq(char *payload, size_t payload_len)
 
 int16_t Radio::remoteSetFreqOffset(char *payload, size_t payload_len)
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   StaticJsonDocument<96> doc;
   deserializeJson(doc, payload, payload_len);
 
@@ -963,6 +974,7 @@ int16_t Radio::remoteSetFreqOffset(char *payload, size_t payload_len)
 
 int16_t Radio::remote_begin_lora(char *payload, size_t payload_len)
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   StaticJsonDocument<256> doc;
   deserializeJson(doc, payload, payload_len);
   float freq = doc[0];
@@ -1021,6 +1033,7 @@ int16_t Radio::remote_begin_lora(char *payload, size_t payload_len)
 
 int16_t Radio::remote_begin_fsk(char *payload, size_t payload_len)
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   StaticJsonDocument<256> doc;
   deserializeJson(doc, payload, payload_len);
   float freq = doc[0];
