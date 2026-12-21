@@ -312,7 +312,11 @@ int16_t Radio::begin()
   CHECK_ERROR(radioHal->startReceive());
   status.modeminfo.currentRssi = radioHal->getRSSI(false,true);
   status.radio_ready = true;
-  
+  // The ping reports radio_error to the server: clear it once the radio is
+  // configured again, so an old failure (e.g. an FSK config this chip can't
+  // take) is not reported forever while the radio is actually working.
+  status.radio_error = 0;
+
   return RADIOLIB_ERR_NONE;
 }
 
