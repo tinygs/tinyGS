@@ -13,7 +13,8 @@
  *     target (addr, SDA, SCL) wins → collect OLED-matching candidates →
  *     radio probe among them → return first confirm (or first candidate fallback).
  *   Phase 2 — Ethernet probe (no OLED found)
- *     If target.eth_en: return first ETH board in table.
+ *     If target.eth_en: among ETH boards, first whose radio answers;
+ *     else first ETH board without radio.
  *   Phase 2b — Radio-only boards (no OLED, no ETH)
  *     Among boards where oled_addr==0 && !eth_en: first radio_matches → return.
  *
@@ -123,8 +124,9 @@ struct BoardDef {
  *     Fallback (radio inconclusive) → first candidate.
  *
  * Phase 2 — No OLED → Ethernet probe (simulated: target.eth_en == true).
- *   ETH probe always succeeds for the target board; return the first ETH
- *   board in the table (probe order = table order, same as firmware).
+ *   ETH probe always succeeds for the target board. Among ETH boards, the
+ *   first whose radio matches the target wins; otherwise the first ETH
+ *   board without radio (same as firmware).
  *
  * Phase 2b — No OLED, no ETH → radio-only boards.
  *   Candidates = boards where oled_addr==0 AND !eth_en.
@@ -180,11 +182,22 @@ static int detect_board(const BoardDef* boards, int n, const BoardDef& target) {
     }
 
     // ── Phase 2: No OLED → Ethernet probe ─────────────────────────────────
-    // ETH probe success is simulated by target.eth_en == true.
+    // ETH probe success is simulated by target.eth_en == true (all ETH boards
+    // of a family share the same wiring in these tables). Among ETH boards,
+    // the first whose radio answers wins; else the first one without radio.
     if (target.eth_en) {
+        int no_radio = -1;
         for (int i = 0; i < n; i++) {
-            if (boards[i].eth_en) return i;  // first ETH board in table wins
+            if (!boards[i].eth_en) continue;
+            if (boards[i].radio_type == RT_NONE) {
+                if (no_radio < 0) no_radio = i;
+                continue;
+            }
+            if (target.radio_type != RT_NONE && boards[i].radio_matches(target)) return i;
         }
+        if (no_radio >= 0) return no_radio;
+        for (int i = 0; i < n; i++)
+            if (boards[i].eth_en) return i;
     }
 
     // ── Phase 2b: No OLED, no ETH → radio-only boards ─────────────────────
@@ -300,39 +313,39 @@ static constexpr int NUM_BOARDS = static_cast<int>(sizeof(boards) / sizeof(board
 // ---------------------------------------------------------------------------
 namespace esp32s3 {
 
+// Same order as ConfigStore::initBoardTable() (S3 section).
 static const BoardDef boards[] = {
-    // ── OLED bus (addr=0x3C, SDA=17, SCL=18) ───────────────────────────
-    // idx 0  HELTEC_LORA32_V3  SX1262  NSS=8 MISO=11 MOSI=10 SCK=9
+    // idx 0  HELTEC_LORA32_V3  OLED 17/18  SX1262  NSS=8 MISO=11 MOSI=10 SCK=9
     { 0x3c, 17, 18, 21,         false, RT_SX1262,  8, 11, 10, 9,
-      "150-960MHz HELTEC LORA32 V3 SX1262"                                 },
-    // idx 1  Custom S3 SX1278   SX1278  NSS=8 MISO=11 MOSI=10 SCK=9  ← SX127x on same SPI as 0
+      "150-960Mhz - HELTEC LORA32 V3 SX1262"                               },
+    // idx 1  Custom S3 SX1278  OLED 17/18  SX1278  same SPI as 0, other family
     { 0x3c, 17, 18, UNUSED_PIN, false, RT_SX1278,  8, 11, 10, 9,
       "Custom ESP32-S3 433MHz SX1278"                                      },
-    // idx 2  TTGO T-Beam SX1262  SX1262  NSS=10 MISO=13 MOSI=11 SCK=12  ← unique SPI
+    // idx 2  TTGO T-Beam SX1262  OLED 17/18  NSS=10 MISO=13 MOSI=11 SCK=12
     { 0x3c, 17, 18, UNUSED_PIN, false, RT_SX1262, 10, 13, 11, 12,
-      "433MHz TTGO T-Beam Sup SX1262 V1.0"                                 },
-    // idx 3  LILYGO SX1280       SX1280  NSS=7 MISO=3 MOSI=6 SCK=5  ← unique
+      "433 Mhz TTGO T-Beam Sup SX1262 V1.0"                                },
+    // idx 3  EoRa-HUB LR1121  OLED 18/17 (swapped bus)  NSS=8 MISO=11 MOSI=10 SCK=9
+    { 0x3c, 18, 17, 21,         false, RT_LR1121,  8, 11, 10, 9,
+      "EBYTE EoRa-HUB ESP32S3 + LR1121"                                    },
+    // idx 4  LILYGO SX1280  OLED 17/18  NSS=7 MISO=3 MOSI=6 SCK=5
     { 0x3c, 17, 18, UNUSED_PIN, false, RT_SX1280,  7,  3,  6, 5,
-      "2.4GHz LILYGO SX1280"                                               },
-    // idx 4  Custom S3 LR2021   LR2021  NSS=8 MISO=11 MOSI=10 SCK=9  ← LR11XX family on this bus
+      "2.4Ghz LILYGO SX1280"                                               },
+    // idx 5  Custom S3 LR2021  OLED 17/18  LR11XX family on the SPI of idx 0
     { 0x3c, 17, 18, UNUSED_PIN, false, RT_LR2021,  8, 11, 10, 9,
       "Custom ESP32-S3 433MHz + LR2021"                                    },
-
-    // ── No OLED, no ETH — radio-only boards (cannot be auto-detected) ───
-    // idx 5  Heltec WSL V3  SX1262  same radio SPI as idx 0, no OLED
+    // idx 6  Heltec WSL V3  no OLED, no ETH  SX1262 same SPI as idx 0
     { 0,    UNUSED_PIN, UNUSED_PIN, UNUSED_PIN, false, RT_SX1262,  8, 11, 10, 9,
       "150-960Mhz - HELTEC WSL V3 SX1262"                                  },
-
-    // ── Ethernet-only (no OLED) ─────────────────────────────────────────
-    // idx 6  Waveshare ETH
+    // idx 7  Waveshare ESP32-S3-ETH  W5500, no radio
     { 0,    UNUSED_PIN, UNUSED_PIN, UNUSED_PIN, true,
       RT_NONE, UNUSED_PIN, UNUSED_PIN, UNUSED_PIN, UNUSED_PIN,
       "Waveshare ESP32-S3-ETH (W5500)"                                     },
-
-    // ── OLED bus (addr=0x3C, SDA=18, SCL=17) ← SDA/SCL swapped vs idx 0-4
-    // idx 7  EoRa-HUB LR1121   LR1121  NSS=8 MISO=11 MOSI=10 SCK=9  ← unique LR11xx family
-    { 0x3c, 18, 17, 21,         false, RT_LR1121,  8, 11, 10, 9,
-      "EBYTE EoRa-HUB ESP32S3 + LR1121"                                    },
+    // idx 8  EoRa-PI V1 SX1268  OLED 18/17  NSS=7 MISO=3 MOSI=6 SCK=5
+    { 0x3c, 18, 17, 21,         false, RT_SX1268,  7,  3,  6, 5,
+      "433 Mhz EBYTE EoRa-PI V1 SX1268"                                    },
+    // idx 9  Waveshare ESP32-S3-ETH + Pico-LoRa  W5500 + SX1262 NSS=47 MISO=36 MOSI=37 SCK=38
+    { 0,    UNUSED_PIN, UNUSED_PIN, UNUSED_PIN, true,  RT_SX1262, 47, 36, 37, 38,
+      "Waveshare ESP32-S3-ETH + Pico-LoRa SX1262"                          },
 };
 
 static constexpr int NUM_BOARDS = static_cast<int>(sizeof(boards) / sizeof(boards[0]));

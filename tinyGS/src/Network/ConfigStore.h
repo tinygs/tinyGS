@@ -77,6 +77,7 @@ enum boardNum {
   HELTEC_WSL_V3,             // 6  Heltec Wireless Stick Lite V3 (no OLED)
   WAVESHARE_ESP32S3_ETH,     // 7  Waveshare ESP32-S3-ETH W5500
   EORA_PI_V1_SX1268,         // 8  EBYTE EoRa-PI V1 SX1268 (index 6 in legacy EEPROM config)
+  WAVESHARE_ESP32S3_ETH_SX1262, // 9  Waveshare ESP32-S3-ETH W5500 + Pico-LoRa-SX1262
 #elif CONFIG_IDF_TARGET_ESP32C3
   HELTEC_LORA32_HTCT62 = 0,
   ESP32C3_SX1278_LF,

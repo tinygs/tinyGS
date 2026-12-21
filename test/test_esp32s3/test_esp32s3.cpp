@@ -58,7 +58,7 @@ static void check_board(int board_idx)
 // ---------------------------------------------------------------------------
 void test_esp32s3_table_size_consistent()
 {
-    TEST_ASSERT_EQUAL_INT(8, esp32s3::NUM_BOARDS);
+    TEST_ASSERT_EQUAL_INT(10, esp32s3::NUM_BOARDS);
 }
 
 void test_esp32s3_all_boards_have_names()
@@ -85,38 +85,28 @@ void test_esp32s3_sda_scl_differ()
 }
 
 // ---------------------------------------------------------------------------
-//  Tests por placa — ESP32-S3 (8 placas)
+//  Tests por placa — ESP32-S3 (10 placas, mismo orden que el firmware)
 // ---------------------------------------------------------------------------
-// idx 0 — HELTEC LORA32 V3, OLED SDA=17/SCL=18, SX1262 NSS=8
-//         Fase 1: primera en ese bus + SX126X → detectada directamente.
+// idx 0 — HELTEC LORA32 V3, OLED 17/18, SX1262 NSS=8 → Fase 1.
 void test_esp32s3_HELTEC_LORA32_V3()    { check_board(0); }
-
-// idx 1 — Custom S3 SX1278, mismo bus OLED, SX1278 NSS=8
-//         Familia SX127X ≠ SX126X del idx 0 → diferenciable.
+// idx 1 — Custom S3 SX1278, mismo bus y SPI que 0 pero familia SX127X → Fase 1.
 void test_esp32s3_Custom_S3_SX1278()    { check_board(1); }
-
-// idx 2 — TTGO T-Beam SX1262, mismo bus OLED, SX1262 NSS=10
-//         Pines SPI distintos (NSS=10, MISO=13) → detectada.
+// idx 2 — TTGO T-Beam SX1262, pines SPI propios → Fase 1.
 void test_esp32s3_TTGO_TBeam_SX1262()   { check_board(2); }
-
-// idx 3 — LILYGO SX1280, mismo bus OLED, familia SX1280 única.
-void test_esp32s3_LILYGO_SX1280()       { check_board(3); }
-
-// idx 4 — Custom S3 LR2021, mismo bus OLED SDA=17/SCL=18, familia LR11XX.
-//         Única placa LR11XX en ese bus → diferenciable de SX126X/SX127X/SX1280.
-void test_esp32s3_Custom_S3_LR2021()    { check_board(4); }
-
-// idx 5 — HELTEC WSL V3, sin OLED → Fase 2b radio-only.
-//         Única placa radio-only en la tabla → detectada.
-void test_esp32s3_HELTEC_WSL_V3()       { check_board(5); }
-
-// idx 6 — Waveshare ESP32-S3-ETH, sin OLED → Fase 2 ETH.
-//         Única placa ETH en la tabla → detectada.
-void test_esp32s3_Waveshare_ETH_W5500() { check_board(6); }
-
-// idx 7 — EBYTE EoRa-HUB LR1121, OLED con SDA=18/SCL=17 (bus invertido).
-//         Bus único en la tabla → detectada.
-void test_esp32s3_EBYTE_EoRa_LR1121()  { check_board(7); }
+// idx 3 — EBYTE EoRa-HUB LR1121, bus OLED invertido 18/17 → Fase 1.
+void test_esp32s3_EBYTE_EoRa_LR1121()   { check_board(3); }
+// idx 4 — LILYGO SX1280, familia única → Fase 1.
+void test_esp32s3_LILYGO_SX1280()       { check_board(4); }
+// idx 5 — Custom S3 LR2021, única LR11XX en el bus 17/18 → Fase 1.
+void test_esp32s3_Custom_S3_LR2021()    { check_board(5); }
+// idx 6 — HELTEC WSL V3, sin OLED ni ETH → Fase 2b.
+void test_esp32s3_HELTEC_WSL_V3()       { check_board(6); }
+// idx 7 — Waveshare ESP32-S3-ETH sin radio → Fase 2, ninguna radio responde.
+void test_esp32s3_Waveshare_ETH_W5500() { check_board(7); }
+// idx 8 — EBYTE EoRa-PI SX1268, bus 18/17, SX126X con SPI propio → Fase 1.
+void test_esp32s3_EBYTE_EoRa_PI()       { check_board(8); }
+// idx 9 — Waveshare ESP32-S3-ETH + Pico-LoRa SX1262 → Fase 2, responde la radio.
+void test_esp32s3_Waveshare_ETH_PicoLoRa() { check_board(9); }
 
 // ---------------------------------------------------------------------------
 //  Fixtures Unity
@@ -134,14 +124,16 @@ int main(int /*argc*/, char** /*argv*/)
     RUN_TEST(test_esp32s3_sda_scl_differ);
 
     // Detección por placa
-    RUN_TEST(test_esp32s3_HELTEC_LORA32_V3);    // Fase 1 — OLED+SX126X  → PASS
-    RUN_TEST(test_esp32s3_Custom_S3_SX1278);     // Fase 1 — OLED+SX127X  → PASS
-    RUN_TEST(test_esp32s3_TTGO_TBeam_SX1262);    // Fase 1 — pines únicos  → PASS
-    RUN_TEST(test_esp32s3_LILYGO_SX1280);        // Fase 1 — familia única  → PASS
-    RUN_TEST(test_esp32s3_Custom_S3_LR2021);     // Fase 1 — LR11XX único  → PASS
-    RUN_TEST(test_esp32s3_HELTEC_WSL_V3);        // Fase 2b — radio-only   → PASS
-    RUN_TEST(test_esp32s3_Waveshare_ETH_W5500);  // Fase 2  — ETH          → PASS
-    RUN_TEST(test_esp32s3_EBYTE_EoRa_LR1121);   // Fase 1 — bus invertido  → PASS
+    RUN_TEST(test_esp32s3_HELTEC_LORA32_V3);
+    RUN_TEST(test_esp32s3_Custom_S3_SX1278);
+    RUN_TEST(test_esp32s3_TTGO_TBeam_SX1262);
+    RUN_TEST(test_esp32s3_EBYTE_EoRa_LR1121);
+    RUN_TEST(test_esp32s3_LILYGO_SX1280);
+    RUN_TEST(test_esp32s3_Custom_S3_LR2021);
+    RUN_TEST(test_esp32s3_HELTEC_WSL_V3);
+    RUN_TEST(test_esp32s3_Waveshare_ETH_W5500);
+    RUN_TEST(test_esp32s3_EBYTE_EoRa_PI);
+    RUN_TEST(test_esp32s3_Waveshare_ETH_PicoLoRa);
 
     UNITY_END();
     print_board_table("ESP32-S3", esp32s3::boards, esp32s3::NUM_BOARDS);

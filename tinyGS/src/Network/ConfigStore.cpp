@@ -68,6 +68,22 @@ void ConfigStore::initBoardTable() {
   _boards[i].ethSCK = 13;
   i++;
   _boards[i++] = {0x3c, 18, 17, 21, 0, 37, RADIO_SX1268, 7, UNUSED_PIN, 33, 34, 8, 3, 6, 5, 0.0f, UNUSED_PIN, UNUSED_PIN, "433 Mhz EBYTE EoRa-PI V1 SX1268"};                              // 8: EORA_PI_V1_SX1268
+  // Waveshare ESP32-S3-ETH + Waveshare Pico-LoRa-SX1262 stacked on the Pico header.
+  // Radio on SPI3 (HSPI), W5500 on SPI2. TCXO 1.7 V, DIO2 drives the RF switch
+  // (RadioLib default). GPIO15 powers the antenna switch (ANT_SW jumper in B):
+  // it is given as RX_EN with no TX_EN, so Radio.cpp drives it HIGH in RX and TX.
+  // GPIO33-37 are the octal-PSRAM pins: this works because the S3 env doesn't use OPI PSRAM.
+  _boards[i] = {0, UNUSED_PIN, UNUSED_PIN, UNUSED_PIN, 0, UNUSED_PIN, RADIO_SX1262, 47, UNUSED_PIN, 2, 48, 33, 36, 37, 38, 1.7f, 15, UNUSED_PIN, "Waveshare ESP32-S3-ETH + Pico-LoRa SX1262"};  // 9: WAVESHARE_ESP32S3_ETH_SX1262
+  _boards[i].ethEN = true;
+  _boards[i].ethPHY = 0; // W5500
+  _boards[i].ethSPI = 2;
+  _boards[i].ethCS = 14;
+  _boards[i].ethINT = 10;
+  _boards[i].ethRST = 9;
+  _boards[i].ethMISO = 12;
+  _boards[i].ethMOSI = 11;
+  _boards[i].ethSCK = 13;
+  i++;
 #elif CONFIG_IDF_TARGET_ESP32C3
   _boards[i++] = {0x3c, 0, 1, UNUSED_PIN, 20, 21, RADIO_SX1262, 8, UNUSED_PIN, 3, 4, 5, 6, 7, 10, 1.6f, UNUSED_PIN, UNUSED_PIN, "433MHz HELTEC LORA32 HT-CT62 SX1262"};
   _boards[i++] = {0x3c, 0, 1, UNUSED_PIN, 20, 21, RADIO_SX1278, 8, 4, UNUSED_PIN, UNUSED_PIN, 5, 6, 7, 10, 0.0f, UNUSED_PIN, UNUSED_PIN, "Custom ESP32-C3 433MHz SX1278"};
@@ -1220,7 +1236,9 @@ static bool probeInternalEmac(uint8_t mdcPin, uint8_t mdioPin, uint8_t phyAddr, 
 // │                                                                         │
 // │    If NO OLED → Phase 2 (Ethernet probe)                                │
 // │      For each board with ethEN=true: probe W5500 SPI or EMAC.           │
-// │      If detected → select, set InterfaceMode::BOTH, return.             │
+// │      If detected → among boards with the same ETH wiring, the first     │
+// │      whose radio answers wins; else the one without radio.             │
+// │      Select it, set InterfaceMode::BOTH, return.                        │
 // │                                                                         │
 // │    If no OLED and no ETH → Phase 2b (radio-only boards)                 │
 // │      Candidates = boards where OLED__address==0 AND ethEN==false.       │
@@ -1379,8 +1397,31 @@ void ConfigStore::boardDetection() {
     }
 
     if (detected) {
-      LOG_CONSOLE(PSTR("Ethernet detected: %s"), _boards[ite].BOARD.c_str());
-      itoa(ite, _board, 10);
+      // Several profiles can share the same Ethernet wiring (e.g. the bare
+      // Waveshare ESP32-S3-ETH and the same board with a stacked Pico-LoRa).
+      // Prefer the one whose radio answers; otherwise the first one without
+      // a radio; otherwise the board that was just probed.
+      int8_t chosen = -1, noRadio = -1;
+      for (uint8_t j = 0; j < NUM_BOARDS && chosen < 0; j++) {
+        const board_t &c = _boards[j];
+        if (!c.ethEN || c.ethPHY != _boards[ite].ethPHY ||
+            c.ethCS != _boards[ite].ethCS || c.ethSCK != _boards[ite].ethSCK ||
+            c.ethMISO != _boards[ite].ethMISO || c.ethMOSI != _boards[ite].ethMOSI ||
+            c.ethMDC != _boards[ite].ethMDC || c.ethMDIO != _boards[ite].ethMDIO)
+          continue;
+        if (c.L_radio == 0) {
+          if (noRadio < 0) noRadio = (int8_t)j;
+          continue;
+        }
+        LOG_CONSOLE(PSTR("Probing radio for: %s"), c.BOARD.c_str());
+        if (probeRadio(c))
+          chosen = (int8_t)j;
+      }
+      if (chosen < 0)
+        chosen = (noRadio >= 0) ? noRadio : (int8_t)ite;
+
+      LOG_CONSOLE(PSTR("Ethernet detected: %s"), _boards[chosen].BOARD.c_str());
+      itoa(chosen, _board, 10);
       _ifaceMode = InterfaceMode::BOTH;
       save();
       return;

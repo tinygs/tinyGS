@@ -218,6 +218,24 @@ void Radio::init()
     radioHal->setRfSwitchTable(rfswitch_pins, rfswitch_table);
     LOG_DEBUG(PSTR("setRfSwitchTable(RxEn->GPIO-%d, TxEn->GPIO-%d)"), board.RX_EN, board.TX_EN);
   }
+  else if (board.RX_EN != UNUSED && board.TX_EN == UNUSED)
+  {
+    // Single enable pin: powers the RF front end / antenna switch while the
+    // radio is active (e.g. GPIO15 on the Waveshare Pico-LoRa-SX1262).
+    rfswitch_pins[0] = board.RX_EN;
+    rfswitch_pins[1] = RADIOLIB_NC;
+    rfswitch_pins[2] = RADIOLIB_NC;
+    rfswitch_pins[3] = RADIOLIB_NC;
+    rfswitch_pins[4] = RADIOLIB_NC;
+
+    rfswitch_table[0] = {Module::MODE_IDLE, {LOW }};
+    rfswitch_table[1] = {Module::MODE_RX,   {HIGH}};
+    rfswitch_table[2] = {Module::MODE_TX,   {HIGH}};
+    rfswitch_table[3] = END_OF_MODE_TABLE;
+
+    radioHal->setRfSwitchTable(rfswitch_pins, rfswitch_table);
+    LOG_DEBUG(PSTR("setRfSwitchTable(RF enable->GPIO-%d)"), board.RX_EN);
+  }
 
   begin();
 }
