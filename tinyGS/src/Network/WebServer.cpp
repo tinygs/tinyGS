@@ -706,7 +706,7 @@ esp_err_t TinyGSWebServer::handleConfig(httpd_req_t* req) {
   {
     String s;
     s.reserve(1024);
-    s += F("<fieldset><legend>MQTT credentials (<a href='https://t.me/+VlqGIoyJ8SmgJuWe' target='_blank'>Join this group</a>)<br>Then open a private chat with <a href='https://t.me/tinygs_personal_bot' target='_blank'>@tinygs_personal_bot</a> and ask &#47;mqtt</legend>");
+    s += F("<fieldset><legend>MQTT credentials (<a href='https://t.me/tinyGScom' target='_blank'>Join this group</a>)<br>Then open a private chat with <a href='https://t.me/tinygs_personal_bot' target='_blank'>@tinygs_personal_bot</a> and ask &#47;mqtt</legend>");
     s += F("<div><label for='mqtt_server'>Server address</label>");
     s += F("<input type='text' id='mqtt_server' name='mqtt_server' maxlength='30' value='");
     s += cfg.getMqttServer();
