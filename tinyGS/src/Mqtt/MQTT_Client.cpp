@@ -128,7 +128,7 @@ void MQTT_Client::loop()
       char buffer[256];
       serializeJson(doc, buffer);
       Log::debug(PSTR("%s"), buffer);
-      publish(buildTopic(teleTopic, topicPing).c_str(), buffer, false);
+      publishSigned(buildTopic(teleTopic, topicPing), buffer);
     }
   }
 }
@@ -233,6 +233,15 @@ bool MQTT_Client::publishText(const String& topic, const char* text)
   return false;
 }
 
+// Every message is signed here, just before sending it: the server expects the counters in order, and the received
+// packets may have waited in the queue. Without a key it is sent as it is.
+bool MQTT_Client::publishSigned(const String& topic, const char* text)
+{
+  String json(text);
+  StationIdentity::getInstance().sign(json, topic.c_str());
+  return publishText(topic, json.c_str());
+}
+
 // The decryption is too slow for the callback, so the command waits until here
 void MQTT_Client::answerPassword()
 {
@@ -300,8 +309,7 @@ void MQTT_Client::sendWelcome()
   String text;
   serializeJson(doc, text);
   MqttPassword::getInstance().addVersions(text);
-  StationIdentity::getInstance().sign(text, topic.c_str());
-  publishText(topic, text.c_str());
+  publishSigned(topic, text.c_str());
 }
 
 void MQTT_Client::sendRx(String packet, bool noisy, String raw_packet)
@@ -356,7 +364,7 @@ void MQTT_Client::sendRx(String packet, bool noisy, String raw_packet)
   
   serializeJson(doc, buffer, bufferSize);
   Log::debugAsync(PSTR("%s"), buffer);
-  publishText(buildTopic(teleTopic, topicRx), buffer);
+  publishSigned(buildTopic(teleTopic, topicRx), buffer);
   
   free(buffer);
 }
@@ -416,7 +424,7 @@ void MQTT_Client::sendRxFromQueue(const RxPacketMessage& msg)
   
   serializeJson(doc, buffer, bufferSize);
   Log::debugAsync(PSTR("%s"), buffer);
-  publishText(buildTopic(teleTopic, topicRx), buffer);
+  publishSigned(buildTopic(teleTopic, topicRx), buffer);
   
   free(buffer);
 }
@@ -563,7 +571,7 @@ void MQTT_Client::sendStatus()
 
   char buffer[1024];
   serializeJson(doc, buffer);
-  publish(buildTopic(statTopic, topicStatus).c_str(), buffer, false);
+  publishSigned(buildTopic(statTopic, topicStatus), buffer);
 }
 
 void MQTT_Client::sendAdvParameters()
@@ -574,12 +582,13 @@ void MQTT_Client::sendAdvParameters()
   char buffer[512];
   serializeJson(doc, buffer);
   Log::debug(PSTR("%s"), buffer);
-  publish(buildTopic(teleTopic, topicGet_adv_prm).c_str(), buffer, false);
+  publishSigned(buildTopic(teleTopic, topicGet_adv_prm), buffer);
 }
 
 void MQTT_Client::sendWeblogin () {
     Log::debug (PSTR ("Asking for weblogin link"));
-    if (publish (buildTopic (teleTopic, "get_weblogin").c_str (), "1", false)) {
+    // An object, because a bare number has no place for the signature. The server only looks at the topic.
+    if (publishSigned (buildTopic (teleTopic, "get_weblogin"), "{\"v\":1}")) {
         Log::debug (PSTR ("Weblogin link requested by mqtt"));
     } else {
         Log::error (PSTR ("Weblogin link request by mqtt failed"));

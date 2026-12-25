@@ -50,7 +50,8 @@ for an environment without a key neither signs nor registers.
 
 ## Signed messages
 
-The `welcome` ends with these fields, always in this order:
+Every message that the station publishes as a JSON object (`welcome`, `ping`, `rx`, `get_adv_prm`, `get_weblogin`, `nmc`
+and `stat/status`) ends with these fields, always in this order:
 
 ```json
 { "...": "...", "kid":"fdb9494c191181da","bc":3,"mc":7,"sig":"1e2rscP50gk7BObXSzTm0w=="}
@@ -63,7 +64,11 @@ The `welcome` ends with these fields, always in this order:
 | `mc`  | messages signed since the boot |
 | `sig` | base64 of the first 16 bytes of the HMAC-SHA256 of the topic, a line feed and the text up to `,"sig":` |
 
-The server rejects a pair (`bc`, `mc`) that is not greater than the last one accepted. The biggest `welcome`
+The last will (`tele/status`) and the two bytes that acknowledge a command are not signed. `get_weblogin` is `{"v":1}`
+instead of `1`, so that it can be.
+
+The counters are assigned when the message is sent, not when a packet is received. The server accepts each pair
+(`bc`, `mc`) once. The biggest `welcome`
 takes 1656 bytes with its topic, hence `MQTT_MAX_PACKET_SIZE=2048`.
 
 ## Registration

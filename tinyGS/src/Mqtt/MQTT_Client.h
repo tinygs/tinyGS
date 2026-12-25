@@ -106,6 +106,7 @@ private:
   String buildTopic(const char * baseTopic, const char * cmnd);
   void answerPassword();
   bool publishText(const String& topic, const char* text);
+  bool publishSigned(const String& topic, const char* text);
   void subscribeToAll();
   void manageSatPosOled(char* payload, size_t payload_len);
   void manageSetPosParameters(char* payload, size_t payload_len);
