@@ -51,9 +51,14 @@ static const unsigned long NOT_READY_WAIT = 60 * 1000;
 static const unsigned long MIN_WAIT = 2 * 60 * 1000;
 static const unsigned long MAX_WAIT = 60 * 60 * 1000;
 static const unsigned long UNTIL_REBOOT = 0xFFFFFFFF;
+// A registered key is sent again now and then: the server loses it if the station is deleted there. The boards that
+// restart or sleep often do not reach a day, so they count boots instead.
+static const unsigned long CHECK_INTERVAL = 24 * 60 * 60 * 1000;
+static const uint32_t CHECK_BOOTS = 20;
 static const uint32_t TASK_STACK = 8192;
 // A second TLS connection needs about 45 kB. Below this, wait instead of breaking the MQTT one.
 static const uint32_t MIN_FREE_HEAP = 60 * 1024;
+static const uint32_t MIN_FREE_BLOCK = 20 * 1024;
 
 static int hardwareRandom(void *, unsigned char *output, size_t length)
 {
@@ -63,8 +68,19 @@ static int hardwareRandom(void *, unsigned char *output, size_t length)
 
 void StationIdentity::begin()
 {
-  if (!isEnabled() || started)
+  if (!isEnabled())
     return;
+  if (started)
+  {
+    // The user may have been changed in the web console since the last connection
+    if (registered && registeredOwner != owner())
+    {
+      registered = false;
+      waitTime = FIRST_WAIT;
+      lastAttempt = millis();
+    }
+    return;
+  }
   started = true;
 
   const unsigned long start = millis();
@@ -74,7 +90,7 @@ void StationIdentity::begin()
     Log::error(PSTR("Station identity not available, messages will not be signed"));
     return;
   }
-  waitTime = FIRST_WAIT;
+  waitTime = registered && bootCount % CHECK_BOOTS ? CHECK_INTERVAL : FIRST_WAIT;
   lastAttempt = millis();
   Log::debug(PSTR("Station key %s ready in %lu ms, boot %u, %s"), keyId, millis() - start, bootCount,
              registered ? "registered" : "not registered");
@@ -114,7 +130,8 @@ bool StationIdentity::loadKey()
        StationAuth::authKey(privateKey, SERVER_PUBLIC_KEY, authKey, hardwareRandom);
   mbedtls_platform_zeroize(privateKey, sizeof(privateKey));
 
-  registered = store.isKey(NVS_REGISTERED) && store.getString(NVS_REGISTERED, "") == owner();
+  registeredOwner = store.isKey(NVS_REGISTERED) ? store.getString(NVS_REGISTERED, "") : String();
+  registered = registeredOwner.length() && registeredOwner == owner();
   store.end();
   return ok;
 }
@@ -159,6 +176,8 @@ void StationIdentity::saveTicket(const char *ticket)
   store.remove(NVS_REGISTERED);
   store.end();
   registered = false;
+  waitTime = FIRST_WAIT;
+  lastAttempt = millis();
 }
 
 void StationIdentity::loop()
@@ -170,7 +189,7 @@ void StationIdentity::loop()
   if (result != OUTCOME_NONE)
     finishRegistration(result);
 
-  if (registered || millis() - lastAttempt < waitTime)
+  if (millis() - lastAttempt < waitTime)
     return;
   lastAttempt = millis();
   if (!startRegistration())
@@ -230,7 +249,7 @@ bool StationIdentity::buildRegistration(String &body)
 
 bool StationIdentity::startRegistration()
 {
-  if (ESP.getFreeHeap() < MIN_FREE_HEAP)
+  if (ESP.getFreeHeap() < MIN_FREE_HEAP || ESP.getMaxAllocHeap() < MIN_FREE_BLOCK)
   {
     Log::debug(PSTR("Station key registration delayed, free memory: %u"), ESP.getFreeHeap());
     return false;
@@ -337,18 +356,35 @@ void StationIdentity::finishRegistration(int result)
   lastAttempt = millis();
   if (result == OUTCOME_TRUSTED)
   {
+    waitTime = CHECK_INTERVAL - random(CHECK_INTERVAL / 8);
+    const bool known = registered && registeredOwner == owner();
     registered = true;
+    registeredOwner = owner();
     Preferences store;
-    if (store.begin(NVS_NAMESPACE, false))
+    if (!known && store.begin(NVS_NAMESPACE, false))
     {
-      store.putString(NVS_REGISTERED, owner());
-      store.remove(NVS_TICKET);
+      store.putString(NVS_REGISTERED, registeredOwner);
+      if (store.isKey(NVS_TICKET))
+        store.remove(NVS_TICKET);
       store.end();
     }
-    Log::console(PSTR("Station key accepted by the server"));
+    if (!known)
+      Log::console(PSTR("Station key accepted by the server"));
     return;
   }
 
+  if (result == OUTCOME_PENDING && registered)
+  {
+    // Not trusted any more: go back to asking often, also after a restart
+    registered = false;
+    waitTime = MIN_WAIT;
+    Preferences store;
+    if (store.begin(NVS_NAMESPACE, false))
+    {
+      store.remove(NVS_REGISTERED);
+      store.end();
+    }
+  }
   if (result == HTTP_CODE_CONFLICT)
     waitTime = NOT_READY_WAIT;
   else if (result == HTTP_CODE_TOO_MANY_REQUESTS)

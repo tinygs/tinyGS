@@ -53,7 +53,9 @@ void MQTT_Client::loop()
   if (!connected())
   {
     status.mqtt_connected = false;
-    if (millis() - lastConnectionAtempt > reconnectionInterval * connectionAtempts + randomTime)
+    // Two TLS connections at once may not fit in memory
+    if (!MqttPassword::getInstance().isBusy() &&
+        millis() - lastConnectionAtempt > reconnectionInterval * connectionAtempts + randomTime)
     {
       Log::debug(PSTR("Random reconnection delay: %lu ms"), randomTime);
       lastConnectionAtempt = millis();
@@ -70,7 +72,7 @@ void MQTT_Client::loop()
     status.mqtt_connected = true;
   }
 
-  if (connectionAtempts > connectionTimeout)
+  if (connectionAtempts > connectionTimeout && !MqttPassword::getInstance().isBusy())
   {
     Log::console(PSTR("Unable to connect to MQTT Server after many atempts. Restarting..."));
     // if board is on LOW POWER mode instead of directly reboot it, force a 4hours deep sleep. 

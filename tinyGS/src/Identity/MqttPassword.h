@@ -35,11 +35,13 @@ public:
     return instance;
   }
 
-  const char *get() { return store.password(); }
+  const char *get();
   void accepted();
   void rejected();
   // Recovery when the server refuses all the passwords
   void loop(bool connected);
+  // Asking for the password: do not connect nor restart meanwhile
+  bool isBusy() const { return running; }
 
   // Copies the command and returns at once: it comes from the MQTT callback
   void receive(const uint8_t *payload, size_t length);

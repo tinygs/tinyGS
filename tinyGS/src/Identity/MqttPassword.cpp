@@ -92,8 +92,16 @@ void MqttPassword::erase()
   store.forget();
 }
 
+// Without identity the server cannot send any password: the configuration is used as always
+const char *MqttPassword::get()
+{
+  return StationIdentity::isEnabled() ? store.password() : activePassword();
+}
+
 void MqttPassword::accepted()
 {
+  if (!StationIdentity::isEnabled())
+    return;
   scheduled = false;
   if (store.accepted())
     Log::console(PSTR("The station uses its new MQTT password, version %u"), store.activeVersion());
@@ -101,7 +109,8 @@ void MqttPassword::accepted()
 
 void MqttPassword::rejected()
 {
-  store.rejected();
+  if (StationIdentity::isEnabled())
+    store.rejected();
 }
 
 String MqttPassword::versions(uint32_t active, bool next, uint32_t other)
@@ -209,7 +218,7 @@ int MqttPassword::open(const char *text, size_t length, bool anyVersion, uint32_
 
 void MqttPassword::loop(bool connected)
 {
-  if (running)
+  if (!StationIdentity::isEnabled() || running)
     return;
   if (requested && connected)
   {

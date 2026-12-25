@@ -73,9 +73,12 @@ takes 1656 bytes with its topic, hence `MQTT_MAX_PACKET_SIZE=2048`.
 
 ## Registration
 
-After connecting to MQTT, the station sends its public key once to `POST /v3/station-key`, over HTTPS and from its own
-task. It tries again, from two minutes up to one hour apart, until the server trusts the key. Only a new user
-or station name, or adding the station again with a code, starts another registration.
+After connecting to MQTT, the station sends its public key to `POST /v3/station-key`, over HTTPS and from its own
+task. It tries again, from two minutes up to one hour apart, until the server trusts the key. A new user or station
+name, or adding the station again with a code, starts another registration.
+
+Once a day, or every 20 boots, a registered key is sent again. The server forgets it if the station is deleted there, and
+without this the station would never register again.
 
 ## Change of the MQTT password
 

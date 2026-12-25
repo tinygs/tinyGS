@@ -36,12 +36,12 @@ public:
   }
   static constexpr bool isEnabled() { return STATION_IDENTITY_ENABLED; }
 
-  // Loads the key, or creates it the first time. Call it with the WiFi on: the hardware
+  // Loads the key, or creates it the first time. Call it in every connection, with the WiFi on: the hardware
   // random number generator needs the radio.
   void begin();
   // Appends the authentication fields to a JSON object. Leaves it as it was if there is no key.
   bool sign(String &json, const char *topic);
-  // Registers the key if the server does not trust it yet. Call it only while connected to MQTT:
+  // Registers the key, and checks once a day that the server still trusts it. Call it only while connected to MQTT:
   // the server compares the address of both connections.
   void loop();
   // One-time proof received with the credentials: the owner has just added this station.
@@ -74,6 +74,7 @@ private:
   bool started = false;
   bool ready = false;
   bool registered = false;
+  String registeredOwner;
   uint8_t publicKey[StationAuth::PUBLIC_KEY_LENGTH];
   uint8_t authKey[StationAuth::AUTH_KEY_LENGTH];
   char keyId[StationAuth::KEY_ID_SIZE] = "";
