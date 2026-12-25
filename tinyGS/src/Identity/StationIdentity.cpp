@@ -1,0 +1,329 @@
+/*
+  StationIdentity.cpp - Own key of the station and its registration
+
+  Copyright (C) 2020 -2021 @G4lile0, @gmag12 and @dev_4m1g0
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+#include "StationIdentity.h"
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <Preferences.h>
+#include <WiFiClientSecure.h>
+#include <esp_random.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/platform_util.h>
+#include "../ConfigManager/ConfigManager.h"
+#include "../Logger/Logger.h"
+#include "../certs.h"
+
+#if TEST_API==1
+static const char *REGISTRATION_URL = "https://api-test.tinygs.com/v3/station-key";
+#else
+static const char *REGISTRATION_URL = "https://api.tinygs.com/v3/station-key";
+#endif
+static const char *REGISTRATION_TOPIC = "POST /v3/station-key";
+static const char *PROOF_CONTEXT = "station-key";
+
+// NVS namespace and keys, 15 characters at most
+static const char *NVS_NAMESPACE = "station_id";
+static const char *NVS_PRIVATE_KEY = "priv";
+static const char *NVS_BOOTS = "boots";
+static const char *NVS_REGISTERED = "registered";
+static const char *NVS_TICKET = "ticket";
+
+static const unsigned long FIRST_WAIT = 15 * 1000;       // the server has to process the welcome first
+static const unsigned long NOT_READY_WAIT = 60 * 1000;
+static const unsigned long MIN_WAIT = 2 * 60 * 1000;
+static const unsigned long MAX_WAIT = 60 * 60 * 1000;
+static const unsigned long UNTIL_REBOOT = 0xFFFFFFFF;
+static const uint32_t TASK_STACK = 8192;
+// A second TLS connection needs about 45 kB. Below this, wait instead of breaking the MQTT one.
+static const uint32_t MIN_FREE_HEAP = 60 * 1024;
+
+static int hardwareRandom(void *, unsigned char *output, size_t length)
+{
+  esp_fill_random(output, length);
+  return 0;
+}
+
+void StationIdentity::begin()
+{
+  if (!isEnabled() || started)
+    return;
+  started = true;
+
+  const unsigned long start = millis();
+  ready = loadKey();
+  if (!ready)
+  {
+    Log::error(PSTR("Station identity not available, messages will not be signed"));
+    return;
+  }
+  waitTime = FIRST_WAIT;
+  lastAttempt = millis();
+  Log::debug(PSTR("Station key %s ready in %lu ms, boot %u, %s"), keyId, millis() - start, bootCount,
+             registered ? "registered" : "not registered");
+}
+
+bool StationIdentity::loadKey()
+{
+  Preferences store;
+  if (!store.begin(NVS_NAMESPACE, false))
+    return false;
+
+  uint8_t privateKey[StationAuth::PRIVATE_KEY_LENGTH];
+  bool ok;
+  if (store.isKey(NVS_PRIVATE_KEY))
+  {
+    // Never replaced if it cannot be read: a new key needs the approval of the owner
+    ok = store.getBytes(NVS_PRIVATE_KEY, privateKey, sizeof(privateKey)) == sizeof(privateKey);
+  }
+  else
+  {
+    uint8_t saved[StationAuth::PRIVATE_KEY_LENGTH];
+    ok = StationAuth::generateKey(privateKey, hardwareRandom) &&
+         store.putBytes(NVS_PRIVATE_KEY, privateKey, sizeof(privateKey)) == sizeof(privateKey) &&
+         store.getBytes(NVS_PRIVATE_KEY, saved, sizeof(saved)) == sizeof(saved) &&
+         memcmp(privateKey, saved, sizeof(saved)) == 0;
+    mbedtls_platform_zeroize(saved, sizeof(saved));
+    store.remove(NVS_REGISTERED);
+    if (ok)
+      Log::console(PSTR("New station key created"));
+  }
+
+  // The server rejects a counter that does not grow, so a boot that cannot be saved does not sign
+  bootCount = store.getUInt(NVS_BOOTS, 0) + 1;
+  ok = ok && store.putUInt(NVS_BOOTS, bootCount) == sizeof(bootCount) &&
+       StationAuth::publicKey(privateKey, publicKey, hardwareRandom) &&
+       StationAuth::keyId(publicKey, keyId) &&
+       StationAuth::authKey(privateKey, SERVER_PUBLIC_KEY, authKey, hardwareRandom);
+  mbedtls_platform_zeroize(privateKey, sizeof(privateKey));
+
+  registered = store.isKey(NVS_REGISTERED) && store.getString(NVS_REGISTERED, "") == owner();
+  store.end();
+  return ok;
+}
+
+// The server keeps the key in the station of the user: with another one, it has to be registered again
+String StationIdentity::owner()
+{
+  ConfigManager &configManager = ConfigManager::getInstance();
+  return String(configManager.getMqttUser()) + "/" + configManager.getThingName();
+}
+
+bool StationIdentity::sign(String &json, const char *topic)
+{
+  if (!ready || !json.endsWith("}"))
+    return false;
+
+  char fields[80];
+  snprintf(fields, sizeof(fields), ",\"kid\":\"%s\",\"bc\":%u,\"mc\":%u", keyId, bootCount, ++messageCount);
+  String text;
+  // The signature covers the text up to here, so it always goes last
+  if (!text.reserve(json.length() + strlen(fields) + StationAuth::TAG_SIZE + 12))
+    return false;
+  text.concat(json.c_str(), json.length() - 1);
+  text += fields;
+
+  char tag[StationAuth::TAG_SIZE];
+  if (!StationAuth::tag(authKey, sizeof(authKey), topic, text.c_str(), text.length(), tag))
+    return false;
+  text += ",\"sig\":\"";
+  text += tag;
+  text += "\"}";
+  json = text;
+  return true;
+}
+
+void StationIdentity::saveTicket(const char *ticket)
+{
+  Preferences store;
+  if (!isEnabled() || !ticket || strlen(ticket) != 32 || !store.begin(NVS_NAMESPACE, false))
+    return;
+  store.putString(NVS_TICKET, ticket);
+  store.remove(NVS_REGISTERED);
+  store.end();
+  registered = false;
+}
+
+void StationIdentity::loop()
+{
+  if (!ready || running)
+    return;
+
+  const int result = outcome.exchange(OUTCOME_NONE);
+  if (result != OUTCOME_NONE)
+    finishRegistration(result);
+
+  if (registered || millis() - lastAttempt < waitTime)
+    return;
+  lastAttempt = millis();
+  if (!startRegistration())
+    waitTime = MIN_WAIT;
+}
+
+bool StationIdentity::buildRegistration(String &body)
+{
+  ConfigManager &configManager = ConfigManager::getInstance();
+  uint64_t chipId = ESP.getEfuseMac();
+  char mac[13];
+  sprintf(mac, "%04X%08X", (uint16_t)(chipId >> 32), (uint32_t)chipId);
+
+  char pub[45];
+  size_t length = 0;
+  if (mbedtls_base64_encode((unsigned char *)pub, sizeof(pub), &length, publicKey, sizeof(publicKey)) != 0)
+    return false;
+
+  char ticket[33] = "";
+  Preferences store;
+  if (store.begin(NVS_NAMESPACE, true))
+  {
+    if (store.isKey(NVS_TICKET))
+      store.getString(NVS_TICKET, ticket, sizeof(ticket));
+    store.end();
+  }
+
+  StaticJsonDocument<384> doc;
+  doc["v"] = 1;
+  doc["user"] = configManager.getMqttUser();
+  doc["station"] = (const char *)configManager.getThingName();
+  doc["mac"] = (const char *)mac;
+  doc["pub"] = (const char *)pub;
+  doc["kid"] = (const char *)keyId;
+  doc["bc"] = bootCount;
+  doc["mc"] = ++messageCount;
+  if (ticket[0] != '\0')
+    doc["ticket"] = (const char *)ticket;
+  if (doc.overflowed() || !serializeJson(doc, body))
+    return false;
+  body.remove(body.length() - 1); // closing brace
+
+  char tag[StationAuth::TAG_SIZE];
+  const char *password = configManager.getMqttPass();
+  if (!StationAuth::tag((const uint8_t *)password, strlen(password), PROOF_CONTEXT, body.c_str(), body.length(), tag))
+    return false;
+  body += ",\"proof\":\"";
+  body += tag;
+  body += "\"";
+  if (!StationAuth::tag(authKey, sizeof(authKey), REGISTRATION_TOPIC, body.c_str(), body.length(), tag))
+    return false;
+  body += ",\"sig\":\"";
+  body += tag;
+  body += "\"}";
+  return true;
+}
+
+bool StationIdentity::startRegistration()
+{
+  if (ESP.getFreeHeap() < MIN_FREE_HEAP)
+  {
+    Log::debug(PSTR("Station key registration delayed, free memory: %u"), ESP.getFreeHeap());
+    return false;
+  }
+
+  String *body = new String();
+  if (!body || !buildRegistration(*body))
+  {
+    delete body;
+    return false;
+  }
+
+  // In its own task: the TLS handshake takes seconds and the radio cannot wait
+  running = true;
+  if (xTaskCreate(registrationTask, "StationKey", TASK_STACK, body, 1, NULL) != pdPASS)
+  {
+    running = false;
+    delete body;
+    return false;
+  }
+  return true;
+}
+
+void StationIdentity::registrationTask(void *parameter)
+{
+  String *body = static_cast<String *>(parameter);
+  StationIdentity &identity = getInstance();
+  identity.outcome = postRegistration(*body);
+  delete body;
+  Log::debugAsync(PSTR("Station key request finished, free stack: %u, minimum free memory: %u"),
+                  uxTaskGetStackHighWaterMark(NULL), ESP.getMinFreeHeap());
+  identity.running = false;
+  vTaskDelete(NULL);
+}
+
+int StationIdentity::postRegistration(const String &body)
+{
+  WiFiClientSecure client;
+#if TEST_API==1
+  client.setInsecure(); // same reason as in MQTT_credentials.cpp
+#else
+  client.setCACert(ISRGroot_CA);
+#endif
+  HTTPClient http;
+  http.setConnectTimeout(10000);
+  http.setTimeout(10000);
+  if (!http.begin(client, REGISTRATION_URL))
+    return HTTPC_ERROR_CONNECTION_REFUSED;
+  http.addHeader("Content-Type", "application/json");
+  int code = http.POST((uint8_t *)body.c_str(), body.length());
+  if (code == HTTP_CODE_OK)
+  {
+    StaticJsonDocument<128> doc;
+    const String answer = http.getString();
+    const bool trusted = !deserializeJson(doc, answer) && doc["state"] == "trusted";
+    code = trusted ? OUTCOME_TRUSTED : OUTCOME_PENDING;
+  }
+  http.end();
+  return code;
+}
+
+void StationIdentity::finishRegistration(int result)
+{
+  lastAttempt = millis();
+  if (result == OUTCOME_TRUSTED)
+  {
+    registered = true;
+    Preferences store;
+    if (store.begin(NVS_NAMESPACE, false))
+    {
+      store.putString(NVS_REGISTERED, owner());
+      store.remove(NVS_TICKET);
+      store.end();
+    }
+    Log::console(PSTR("Station key accepted by the server"));
+    return;
+  }
+
+  if (result == HTTP_CODE_CONFLICT)
+    waitTime = NOT_READY_WAIT;
+  else if (result == HTTP_CODE_TOO_MANY_REQUESTS)
+    waitTime = MAX_WAIT;
+  else if (result == HTTP_CODE_BAD_REQUEST)
+  {
+    // The same request would fail again
+    waitTime = UNTIL_REBOOT;
+    Log::error(PSTR("Station key rejected by the server as malformed"));
+    return;
+  }
+  else
+    waitTime = constrain(waitTime * 2, MIN_WAIT, MAX_WAIT);
+  waitTime -= random(waitTime / 8); // many stations restart at the same time
+
+  if (result == OUTCOME_PENDING)
+    Log::debug(PSTR("Station key waiting for approval, next check in %lu s"), waitTime / 1000);
+  else
+    Log::debug(PSTR("Station key not registered (%d), next try in %lu s"), result, waitTime / 1000);
+}

@@ -79,6 +79,7 @@
 #include "src/Logger/Logger.h"
 #include "time.h"
 #include "src/Mqtt/MQTT_credentials.h"
+#include "src/Identity/StationIdentity.h"
 #include "src/Improv/tinygs_improv.h"
 
 
@@ -200,7 +201,6 @@ bool mqttAutoconf () {
           //Log::console(PSTR("Error fetching credentials, please check your internet connection and try again"));
             return false;
         }
-        Log::debug ("result: %s", result.c_str ());
         delay (1000);
         StaticJsonDocument<1024> doc;
         DeserializationError error = deserializeJson (doc, result);
@@ -220,7 +220,6 @@ bool mqttAutoconf () {
             const char* mqttPort = doc["mqtt"]["port"];
 
             Log::debug ("MQTT User: %s", mqttUser);
-            Log::debug ("MQTT Pass: %s", mqttPass);
             Log::debug ("MQTT Server: %s", mqttServer);
             Log::debug ("MQTT Port: %s", mqttPort);
 
@@ -242,7 +241,7 @@ bool mqttAutoconf () {
 
             if (doc["config"].containsKey ("adminPw")) {
                 const char* adminPw = doc["config"]["adminPw"];
-                Log::console ("Admin Password: %s", adminPw);
+                Log::console ("Admin password received");
                 strncpy (configManager.getApPasswordParameter ()->valueBuffer, adminPw, configManager.getApPasswordParameter ()->getLength ());
             }
             if (doc["config"].containsKey ("latitude") && doc["config"].containsKey ("longitude")) {
@@ -269,6 +268,9 @@ bool mqttAutoconf () {
                 strncpy (configManager.getTZParameter ()->valueBuffer, tz, configManager.getTZParameter ()->getLength ());
             }
         }
+
+        if (doc.containsKey ("ticket"))
+            StationIdentity::getInstance ().saveTicket (doc["ticket"]);
 
         configManager.saveConfig ();
 

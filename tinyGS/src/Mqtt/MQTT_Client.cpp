@@ -26,6 +26,7 @@
 #include "../Radio/Radio.h"
 #include "../OTA/OTA.h"
 #include "../Logger/Logger.h"
+#include "../Identity/StationIdentity.h"
 #include <esp_ota_ops.h>
 
 
@@ -96,6 +97,9 @@ void MQTT_Client::loop()
 
   PubSubClient::loop();
 
+  if (connected())
+    StationIdentity::getInstance().loop();
+
   // Procesar cola de paquetes RX pendientes (para burst de imágenes FSK)
   processRxQueue();
 
@@ -137,6 +141,7 @@ void MQTT_Client::reconnect()
     Log::console(PSTR("Connected to MQTT!"));
     status.mqtt_connected = true;
     subscribeToAll();
+    StationIdentity::getInstance().begin();
     sendWelcome();
   }
   else
@@ -211,6 +216,15 @@ String MQTT_Client::buildTopic(const char *baseTopic, const char *cmnd)
   return String(topicBuffer);
 }
 
+// PubSubClient silently drops the messages that do not fit in its buffer
+bool MQTT_Client::publishText(const String& topic, const char* text)
+{
+  if (publish(topic.c_str(), text, false))
+    return true;
+  Log::error(PSTR("Message not sent to %s (%u bytes)"), topic.c_str(), strlen(text));
+  return false;
+}
+
 void MQTT_Client::subscribeToAll()
 {
   subscribe(buildTopic(globalTopic, "#").c_str());
@@ -228,7 +242,7 @@ void MQTT_Client::sendWelcome()
   char clientId[13];
   sprintf(clientId, "%04X%08X", (uint16_t)(chipId >> 32), (uint32_t)chipId);
 
-  const size_t capacity = JSON_ARRAY_SIZE(2) + JSON_OBJECT_SIZE(18) + 22 + 20 + 20 + 20 + 40 + 20 + 40;
+  const size_t capacity = JSON_ARRAY_SIZE(2) + JSON_OBJECT_SIZE(22) + 22 + 20 + 20 + 20 + 40 + 20 + 40;
   DynamicJsonDocument doc(capacity);
   JsonArray station_location = doc.createNestedArray("station_location");
   station_location.add(configManager.getLatitude());
@@ -263,9 +277,11 @@ void MQTT_Client::sendWelcome()
   Log::debug(PSTR("ESP-IDF version: %s"), esp_get_idf_version());
 
 
-  char buffer[1048];
-  serializeJson(doc, buffer);
-  publish(buildTopic(teleTopic, topicWelcome).c_str(), buffer, false);
+  const String topic = buildTopic(teleTopic, topicWelcome);
+  String text;
+  serializeJson(doc, text);
+  StationIdentity::getInstance().sign(text, topic.c_str());
+  publishText(topic, text.c_str());
 }
 
 void MQTT_Client::sendRx(String packet, bool noisy, String raw_packet)
@@ -320,7 +336,7 @@ void MQTT_Client::sendRx(String packet, bool noisy, String raw_packet)
   
   serializeJson(doc, buffer, bufferSize);
   Log::debugAsync(PSTR("%s"), buffer);
-  publish(buildTopic(teleTopic, topicRx).c_str(), buffer, false);
+  publishText(buildTopic(teleTopic, topicRx), buffer);
   
   free(buffer);
 }
@@ -380,7 +396,7 @@ void MQTT_Client::sendRxFromQueue(const RxPacketMessage& msg)
   
   serializeJson(doc, buffer, bufferSize);
   Log::debugAsync(PSTR("%s"), buffer);
-  publish(buildTopic(teleTopic, topicRx).c_str(), buffer, false);
+  publishText(buildTopic(teleTopic, topicRx), buffer);
   
   free(buffer);
 }
@@ -1200,10 +1216,22 @@ void MQTT_Client::remoteGoToSiesta(char *payload, size_t payload_len)
 
 
 
+// Commands with passwords, tokens or keys ("nm": new MQTT credentials). The log is visible in the
+// serial port and in the web console
+static bool hasSecret(const char *topic)
+{
+  const char *command = strrchr(topic, '/');
+  command = command ? command + 1 : topic;
+  return !strcmp(command, "set_password") || !strcmp(command, "weblogin") || !strncmp(command, "nm", 2);
+}
+
 // Helper class to use as a callback
 void manageMQTTDataCallback(char *topic, uint8_t *payload, unsigned int length)
 {
-  Log::debugAsync(PSTR("Received MQTT message: %s : %.*s"), topic, length, payload);
+  if (hasSecret(topic))
+    Log::debugAsync(PSTR("Received MQTT message: %s (%u bytes)"), topic, length);
+  else
+    Log::debugAsync(PSTR("Received MQTT message: %s : %.*s"), topic, length, payload);
   MQTT_Client::getInstance().manageMQTTData(topic, payload, length);
 }
 

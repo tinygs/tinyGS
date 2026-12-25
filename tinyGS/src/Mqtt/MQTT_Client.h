@@ -62,8 +62,8 @@ struct RxPacketMessage {
 };
 // Tamaño total: ~820 bytes x 10 = ~8.2KB (vs ~1KB x 10 con estructuras completas)
 
-#if MQTT_MAX_PACKET_SIZE != 1024  && !PLATFORMIO
-#error "Using Arduino IDE is not recommended, please follow this guide https://github.com/G4lile0/tinyGS/wiki/Arduino-IDE or edit /PubSubClient/src/PubSubClient.h  and set #define MQTT_MAX_PACKET_SIZE 1000"
+#if MQTT_MAX_PACKET_SIZE < 2048  && !PLATFORMIO
+#error "Using Arduino IDE is not recommended, please follow this guide https://github.com/G4lile0/tinyGS/wiki/Arduino-IDE or edit /PubSubClient/src/PubSubClient.h  and set #define MQTT_MAX_PACKET_SIZE 2048"
 #endif
 #ifdef SECURE_MQTT
 #include <WiFiClientSecure.h>
@@ -104,6 +104,7 @@ private:
   const char* LOG_TAG = "MQTT";
   MQTT_Client ();
   String buildTopic(const char * baseTopic, const char * cmnd);
+  bool publishText(const String& topic, const char* text);
   void subscribeToAll();
   void manageSatPosOled(char* payload, size_t payload_len);
   void manageSetPosParameters(char* payload, size_t payload_len);
