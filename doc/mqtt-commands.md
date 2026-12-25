@@ -72,4 +72,42 @@ After connecting to MQTT, the station sends its public key once to `POST /v3/sta
 task. It tries again, from two minutes up to one hour apart, until the server trusts the key. Only a new user
 or station name, or adding the station again with a code, starts another registration.
 
-`test/host/station_auth_test.cpp` checks the cryptography on a computer.
+## Change of the MQTT password
+
+The server can change the MQTT password of a user without anybody touching the stations. The current password stays in the
+configuration; the other one, the next or the previous, is kept with the versions in the namespace `station_id`. Erasing
+the configuration also erases it.
+
+1. `tinygs/<user>/<station>/cmnd/nmc` brings the next password, encrypted for this station. It is stored, not used.
+2. The station answers at once in `tele/nmc`, signed like the `welcome`.
+3. When the server refuses the password in use (CONNACK 4 or 5, never a network failure), the next attempt uses the other
+   one. The one that connects becomes the current password. The previous one is kept, so the server can go back.
+4. If both have been refused twice, or the only one there is, the station asks for the active password in `POST /v3/nmc`,
+   once an hour at most.
+
+```json
+{"v":1,"cv":7,"skid":"22182aefb5e04e6b","salt":"AAECAwQFBgcICQoLDA0ODw==","iv":"ICEiIyQlJicoKSor","ct":"2krnjbjDasQ85XfXH0xa5M75eTZixdBAmnsUBAwUc3g="}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `cv` | version of the password. Those not greater than the one in use are ignored |
+| `skid` | key id of the server key |
+| `ct` | password, from 8 to 30 characters, encrypted with AES-256-GCM, and its 16-byte tag |
+
+The key is `HKDF-SHA256(ecdh, salt, "tinygs nmc v1")` and the additional data are `tinygs nmc v1`, user, MAC, `kid` and
+`cv`, joined with line feeds.
+
+Answer: `{"cv":0,"nmpa":1,"ncv":7,"rc":0,"kid":"...","bc":3,"mc":8,"sig":"..."}`. The `welcome` has the first three too.
+
+| Field | Meaning |
+| ----- | ------- |
+| `cv` | version in use, 0 if unknown |
+| `nmpa` | 1 if a newer password is stored |
+| `ncv` | version stored or, with an error, the one that failed; 0 if none |
+| `rc` | 0 stored, 1 malformed, 2 another server key, 3 it could not be decrypted, 4 it could not be saved |
+
+## Tests
+
+`test/host` has the tests that run on a computer: `station_auth_test.cpp` for the cryptography and
+`password_store_test.cpp` for the choice of the password, power cuts included.

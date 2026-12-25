@@ -18,6 +18,7 @@
 */
 
 #include "./ConfigManager.h"
+#include "../Identity/MqttPassword.h"
 #include "../Mqtt/MQTT_Client.h"
 #include "../Logger/Logger.h"
 #include "../Radio/Radio.h"
@@ -673,6 +674,7 @@ void ConfigManager::resetAllConfig()
   modemStartup[0] = '\0';
   advancedConfig[0] = '\0';
 
+  MqttPassword::getInstance().erase();
   saveConfig();
 }
 

@@ -30,12 +30,14 @@
 #include "../certs.h"
 
 #if TEST_API==1
-static const char *REGISTRATION_URL = "https://api-test.tinygs.com/v3/station-key";
+static const char *API_URL = "https://api-test.tinygs.com";
 #else
-static const char *REGISTRATION_URL = "https://api.tinygs.com/v3/station-key";
+static const char *API_URL = "https://api.tinygs.com";
 #endif
+static const char *REGISTRATION_PATH = "/v3/station-key";
 static const char *REGISTRATION_TOPIC = "POST /v3/station-key";
 static const char *PROOF_CONTEXT = "station-key";
+static const char *PASSWORD_CONTEXT = "tinygs nmc v1";
 
 // NVS namespace and keys, 15 characters at most
 static const char *NVS_NAMESPACE = "station_id";
@@ -264,7 +266,7 @@ void StationIdentity::registrationTask(void *parameter)
   vTaskDelete(NULL);
 }
 
-int StationIdentity::postRegistration(const String &body)
+int StationIdentity::post(const char *path, const String &body, String &answer)
 {
   WiFiClientSecure client;
 #if TEST_API==1
@@ -275,19 +277,59 @@ int StationIdentity::postRegistration(const String &body)
   HTTPClient http;
   http.setConnectTimeout(10000);
   http.setTimeout(10000);
-  if (!http.begin(client, REGISTRATION_URL))
+  if (!http.begin(client, String(API_URL) + path))
     return HTTPC_ERROR_CONNECTION_REFUSED;
   http.addHeader("Content-Type", "application/json");
-  int code = http.POST((uint8_t *)body.c_str(), body.length());
+  const int code = http.POST((uint8_t *)body.c_str(), body.length());
   if (code == HTTP_CODE_OK)
-  {
-    StaticJsonDocument<128> doc;
-    const String answer = http.getString();
-    const bool trusted = !deserializeJson(doc, answer) && doc["state"] == "trusted";
-    code = trusted ? OUTCOME_TRUSTED : OUTCOME_PENDING;
-  }
+    answer = http.getString();
   http.end();
   return code;
+}
+
+int StationIdentity::postRegistration(const String &body)
+{
+  String answer;
+  const int code = post(REGISTRATION_PATH, body, answer);
+  if (code != HTTP_CODE_OK)
+    return code;
+  StaticJsonDocument<128> doc;
+  const bool trusted = !deserializeJson(doc, answer) && doc["state"] == "trusted";
+  return trusted ? OUTCOME_TRUSTED : OUTCOME_PENDING;
+}
+
+bool StationIdentity::readPrivateKey(uint8_t *privateKey)
+{
+  Preferences store;
+  if (!store.begin(NVS_NAMESPACE, true))
+    return false;
+  const bool ok = store.getBytes(NVS_PRIVATE_KEY, privateKey, StationAuth::PRIVATE_KEY_LENGTH) == StationAuth::PRIVATE_KEY_LENGTH;
+  store.end();
+  return ok;
+}
+
+bool StationIdentity::isServerKey(const char *id)
+{
+  uint8_t compressed[StationAuth::PUBLIC_KEY_LENGTH];
+  char serverId[StationAuth::KEY_ID_SIZE];
+  compressed[0] = 0x02 | (SERVER_PUBLIC_KEY[StationAuth::SERVER_PUBLIC_KEY_LENGTH - 1] & 1);
+  memcpy(compressed + 1, SERVER_PUBLIC_KEY + 1, sizeof(compressed) - 1);
+  return id && StationAuth::keyId(compressed, serverId) && !strcmp(id, serverId);
+}
+
+bool StationIdentity::decryptPassword(const char *user, uint32_t version, const uint8_t *salt, const uint8_t *iv,
+                                      const uint8_t *data, size_t dataLength, uint8_t *output)
+{
+  uint8_t privateKey[StationAuth::PRIVATE_KEY_LENGTH];
+  if (!ready || !readPrivateKey(privateKey))
+    return false;
+  uint64_t chipId = ESP.getEfuseMac();
+  char additional[112];
+  snprintf(additional, sizeof(additional), "%s\n%s\n%04X%08X\n%s\n%u", PASSWORD_CONTEXT, user, (unsigned)(uint16_t)(chipId >> 32),
+           (unsigned)(uint32_t)chipId, keyId, (unsigned)version);
+  const bool ok = StationAuth::decryptPassword(privateKey, SERVER_PUBLIC_KEY, salt, iv, additional, data, dataLength, output, hardwareRandom);
+  mbedtls_platform_zeroize(privateKey, sizeof(privateKey));
+  return ok;
 }
 
 void StationIdentity::finishRegistration(int result)

@@ -104,6 +104,7 @@ private:
   const char* LOG_TAG = "MQTT";
   MQTT_Client ();
   String buildTopic(const char * baseTopic, const char * cmnd);
+  void answerPassword();
   bool publishText(const String& topic, const char* text);
   void subscribeToAll();
   void manageSatPosOled(char* payload, size_t payload_len);
@@ -145,6 +146,7 @@ private:
   const char* topicPing PROGMEM= "ping";
   const char* topicStatus PROGMEM = "status";
   const char* topicRx PROGMEM= "rx";
+  const char* topicNmc PROGMEM = "nmc";
   const char* topicGet_adv_prm PROGMEM = "get_adv_prm";
 
   // command
@@ -172,6 +174,7 @@ private:
   const char* commandSetPosParameters PROGMEM= "set_pos_prm"; 
   const char* commandSetName PROGMEM= "set_name"; 
   const char* commandSetPassword PROGMEM= "set_password"; 
+  const char* commandNmc PROGMEM = "nmc";
 
 };
 

@@ -70,6 +70,21 @@ int main()
   body += std::string(",\"proof\":\"") + text + "\"";
   check("signature", tag(key, sizeof(key), "POST /v3/station-key", body.data(), body.size(), text) && !strcmp(text, "1e2rscP50gk7BObXSzTm0w=="));
 
+  // Password sent by the server
+  const std::vector<uint8_t> salt = hex("000102030405060708090a0b0c0d0e0f"), iv = hex("202122232425262728292a2b");
+  const std::vector<uint8_t> data = hex("da4ae78db8c36ac43ce577d71f4c5ae4cef9793662c5d0409a7b14040c147378");
+  const char *additional = "tinygs nmc v1\n1234567\nAABBCCDDEE01\nfdb9494c191181da\n7";
+  uint8_t clear[32] = {0};
+  const auto decrypt = [&](const char *extra, const std::vector<uint8_t> &sealed) {
+    return decryptPassword(station.data(), server.data(), salt.data(), iv.data(), extra, sealed.data(), sealed.size(), clear, hostRandom);
+  };
+  check("password", decrypt(additional, data) && !strcmp(reinterpret_cast<const char *>(clear), "new-password-123"));
+  check("password of another version", !decrypt("tinygs nmc v1\n1234567\nAABBCCDDEE01\nfdb9494c191181da\n8", data));
+  std::vector<uint8_t> altered = data;
+  altered[3] ^= 1;
+  check("altered password", !decrypt(additional, altered));
+  check("password too short", !decrypt(additional, std::vector<uint8_t>(data.end() - 16, data.end())));
+
   uint8_t first[PRIVATE_KEY_LENGTH], second[PRIVATE_KEY_LENGTH];
   check("new keys are valid and different", generateKey(first, hostRandom) && generateKey(second, hostRandom) &&
         memcmp(first, second, sizeof(first)) && publicKey(first, pub, hostRandom) && authKey(second, server.data(), key, hostRandom));

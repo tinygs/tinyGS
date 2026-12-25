@@ -27,6 +27,7 @@
 #include "../OTA/OTA.h"
 #include "../Logger/Logger.h"
 #include "../Identity/StationIdentity.h"
+#include "../Identity/MqttPassword.h"
 #include <esp_ota_ops.h>
 
 
@@ -97,8 +98,12 @@ void MQTT_Client::loop()
 
   PubSubClient::loop();
 
+  MqttPassword::getInstance().loop(connected());
   if (connected())
+  {
     StationIdentity::getInstance().loop();
+    answerPassword();
+  }
 
   // Procesar cola de paquetes RX pendientes (para burst de imágenes FSK)
   processRxQueue();
@@ -135,11 +140,13 @@ void MQTT_Client::reconnect()
   char clientId[13];
   sprintf(clientId, "%04X%08X", (uint16_t)(chipId >> 32), (uint32_t)chipId);
 
-  if (connect(clientId, configManager.getMqttUser(), configManager.getMqttPass(), buildTopic(teleTopic, topicStatus).c_str(), 2, false, "0"))
+  MqttPassword &mqttPassword = MqttPassword::getInstance();
+  if (connect(clientId, configManager.getMqttUser(), mqttPassword.get(), buildTopic(teleTopic, topicStatus).c_str(), 2, false, "0"))
   {
     yield();
     Log::console(PSTR("Connected to MQTT!"));
     status.mqtt_connected = true;
+    mqttPassword.accepted();
     subscribeToAll();
     StationIdentity::getInstance().begin();
     sendWelcome();
@@ -169,6 +176,7 @@ void MQTT_Client::reconnect()
       case MQTT_CONNECT_BAD_CREDENTIALS:
       case MQTT_CONNECT_UNAUTHORIZED:
       {
+        mqttPassword.rejected();
         char ipBuffer[16];
         WiFi.localIP().toString().toCharArray(ipBuffer, sizeof(ipBuffer));
         Log::console(PSTR("MQTT authentication failure. You can check the MQTT credentials connecting to the config panel on the ip: %s."), ipBuffer);
@@ -223,6 +231,17 @@ bool MQTT_Client::publishText(const String& topic, const char* text)
     return true;
   Log::error(PSTR("Message not sent to %s (%u bytes)"), topic.c_str(), strlen(text));
   return false;
+}
+
+// The decryption is too slow for the callback, so the command waits until here
+void MQTT_Client::answerPassword()
+{
+  String text;
+  if (!MqttPassword::getInstance().process(text))
+    return;
+  const String topic = buildTopic(teleTopic, topicNmc);
+  if (StationIdentity::getInstance().sign(text, topic.c_str()))
+    publishText(topic, text.c_str());
 }
 
 void MQTT_Client::subscribeToAll()
@@ -280,6 +299,7 @@ void MQTT_Client::sendWelcome()
   const String topic = buildTopic(teleTopic, topicWelcome);
   String text;
   serializeJson(doc, text);
+  MqttPassword::getInstance().addVersions(text);
   StationIdentity::getInstance().sign(text, topic.c_str());
   publishText(topic, text.c_str());
 }
@@ -958,6 +978,13 @@ void MQTT_Client::manageMQTTData(char *topic, uint8_t *payload, unsigned int len
    
     manageSetName((char *)payload, length);
     return; // no ack
+  }
+
+  if (!strcmp(command, commandNmc))
+  {
+    if (!global)
+      MqttPassword::getInstance().receive(payload, length);
+    return; // answered with tele/nmc
   }
 
   if (!strcmp(command, commandSetPassword))

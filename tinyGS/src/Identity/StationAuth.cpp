@@ -35,6 +35,7 @@
 #else
 #include <mbedtls/ecdh.h>
 #include <mbedtls/ecp.h>
+#include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
 #endif
 
@@ -44,7 +45,9 @@ namespace
   constexpr size_t SECRET_LENGTH = 32;
   constexpr size_t TAG_LENGTH = 16;
   constexpr size_t POINT_LENGTH = StationAuth::SERVER_PUBLIC_KEY_LENGTH; // uncompressed: 0x04, X, Y
+  constexpr size_t CIPHER_KEY_LENGTH = 32;
   const char AUTH_INFO[] = "tinygs auth v1";
+  const char PASSWORD_INFO[] = "tinygs nmc v1";
 
 #if STATION_AUTH_USE_PSA
   // Volatile key, destroyed at the end of the operation
@@ -116,6 +119,17 @@ namespace
     return key.importPrivate(privateKey) &&
            psa_raw_key_agreement(PSA_ALG_ECDH, key.id, point, POINT_LENGTH, output, SECRET_LENGTH, &length) == PSA_SUCCESS &&
            length == SECRET_LENGTH;
+  }
+
+  bool decrypt(const uint8_t key[CIPHER_KEY_LENGTH], const uint8_t *iv, const uint8_t *additional, size_t additionalLength,
+               const uint8_t *data, size_t dataLength, uint8_t *output)
+  {
+    Key cipherKey;
+    size_t length = 0;
+    return cipherKey.import(PSA_KEY_TYPE_AES, PSA_ALG_GCM, PSA_KEY_USAGE_DECRYPT, key, CIPHER_KEY_LENGTH) &&
+           psa_aead_decrypt(cipherKey.id, PSA_ALG_GCM, iv, StationAuth::IV_LENGTH, additional, additionalLength, data, dataLength,
+                            output, dataLength - StationAuth::SEAL_LENGTH, &length) == PSA_SUCCESS &&
+           length == dataLength - StationAuth::SEAL_LENGTH;
   }
 #else
   // P-256 group with the numbers of one operation
@@ -191,6 +205,19 @@ namespace
            mbedtls_ecp_check_pubkey(&curve.group, &curve.point) == 0 &&
            mbedtls_ecdh_compute_shared(&curve.group, &curve.shared, &curve.point, &curve.secret, random, nullptr) == 0 &&
            mbedtls_mpi_write_binary(&curve.shared, output, SECRET_LENGTH) == 0;
+  }
+
+  bool decrypt(const uint8_t key[CIPHER_KEY_LENGTH], const uint8_t *iv, const uint8_t *additional, size_t additionalLength,
+               const uint8_t *data, size_t dataLength, uint8_t *output)
+  {
+    const size_t length = dataLength - StationAuth::SEAL_LENGTH;
+    mbedtls_gcm_context context;
+    mbedtls_gcm_init(&context);
+    const bool ok = mbedtls_gcm_setkey(&context, MBEDTLS_CIPHER_ID_AES, key, CIPHER_KEY_LENGTH * 8) == 0 &&
+                    mbedtls_gcm_auth_decrypt(&context, length, iv, StationAuth::IV_LENGTH, additional, additionalLength,
+                                             data + length, StationAuth::SEAL_LENGTH, data, output) == 0;
+    mbedtls_gcm_free(&context);
+    return ok;
   }
 #endif
 
@@ -290,4 +317,21 @@ bool StationAuth::tag(const uint8_t *key, size_t keyLength, const char *context,
   size_t length = 0;
   return hmac(key, keyLength, pieces, lengths, 3, hash) &&
          mbedtls_base64_encode(reinterpret_cast<unsigned char *>(output), TAG_SIZE, &length, hash, TAG_LENGTH) == 0;
+}
+
+bool StationAuth::decryptPassword(const uint8_t privateKey[PRIVATE_KEY_LENGTH], const uint8_t serverPublicKey[SERVER_PUBLIC_KEY_LENGTH],
+                                  const uint8_t salt[SALT_LENGTH], const uint8_t iv[IV_LENGTH], const char *additional,
+                                  const uint8_t *data, size_t dataLength, uint8_t *output, RandomSource random)
+{
+  if (dataLength <= SEAL_LENGTH)
+    return false;
+  uint8_t shared[SECRET_LENGTH];
+  uint8_t key[CIPHER_KEY_LENGTH];
+  const bool ok = sharedSecret(privateKey, serverPublicKey, shared, random) &&
+                  hkdfSha256(salt, SALT_LENGTH, shared, sizeof(shared), reinterpret_cast<const uint8_t *>(PASSWORD_INFO),
+                             sizeof(PASSWORD_INFO) - 1, key, sizeof(key)) &&
+                  decrypt(key, iv, reinterpret_cast<const uint8_t *>(additional), strlen(additional), data, dataLength, output);
+  mbedtls_platform_zeroize(shared, sizeof(shared));
+  mbedtls_platform_zeroize(key, sizeof(key));
+  return ok;
 }

@@ -33,6 +33,9 @@ namespace StationAuth
   constexpr size_t AUTH_KEY_LENGTH = 32;
   constexpr size_t KEY_ID_SIZE = 17;               // 16 hex digits and terminator
   constexpr size_t TAG_SIZE = 25;                  // 24 base64 characters and terminator
+  constexpr size_t SALT_LENGTH = 16;
+  constexpr size_t IV_LENGTH = 12;
+  constexpr size_t SEAL_LENGTH = 16;               // authentication tag at the end of the encrypted passwords
 
   typedef int (*RandomSource)(void *context, unsigned char *output, size_t length);
 
@@ -45,6 +48,10 @@ namespace StationAuth
                   const uint8_t *info, size_t infoLength, uint8_t *output, size_t outputLength);
   // Tag of context + "\n" + text
   bool tag(const uint8_t *key, size_t keyLength, const char *context, const char *text, size_t textLength, char output[TAG_SIZE]);
+  // Password sent by the server for this station: AES-256-GCM. The output takes dataLength - SEAL_LENGTH bytes.
+  bool decryptPassword(const uint8_t privateKey[PRIVATE_KEY_LENGTH], const uint8_t serverPublicKey[SERVER_PUBLIC_KEY_LENGTH],
+                       const uint8_t salt[SALT_LENGTH], const uint8_t iv[IV_LENGTH], const char *additional,
+                       const uint8_t *data, size_t dataLength, uint8_t *output, RandomSource random);
 }
 
 #endif

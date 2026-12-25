@@ -47,6 +47,17 @@ public:
   // One-time proof received with the credentials: the owner has just added this station.
   void saveTicket(const char *ticket);
 
+  bool isReady() const { return ready; }
+  bool isBusy() const { return running; }
+  uint32_t getBootCount() const { return bootCount; }
+  // Whether this key id is the one of the server key of this firmware
+  bool isServerKey(const char *id);
+  // Decrypts a password that the server sent to this station. The output has dataLength - SEAL_LENGTH bytes.
+  bool decryptPassword(const char *user, uint32_t version, const uint8_t *salt, const uint8_t *iv, const uint8_t *data,
+                       size_t dataLength, uint8_t *output);
+  // HTTPS request to the server API. It blocks: call it from a task. Returns the HTTP code, negative if it failed.
+  static int post(const char *path, const String &body, String &answer);
+
 private:
   enum Outcome : int { OUTCOME_NONE = 0, OUTCOME_TRUSTED = 1, OUTCOME_PENDING = 2 }; // otherwise, the HTTP code
 
@@ -56,6 +67,7 @@ private:
   bool buildRegistration(String &body);
   bool startRegistration();
   void finishRegistration(int result);
+  static bool readPrivateKey(uint8_t *privateKey);
   static void registrationTask(void *body);
   static int postRegistration(const String &body);
 
