@@ -180,20 +180,26 @@ void StationIdentity::saveTicket(const char *ticket)
   lastAttempt = millis();
 }
 
-void StationIdentity::loop()
+bool StationIdentity::loop()
 {
   if (!ready || running)
-    return;
+    return false;
 
   const int result = outcome.exchange(OUTCOME_NONE);
   if (result != OUTCOME_NONE)
+  {
+    const bool before = registered;
     finishRegistration(result);
+    if (registered && !before)
+      return true;
+  }
 
   if (millis() - lastAttempt < waitTime)
-    return;
+    return false;
   lastAttempt = millis();
   if (!startRegistration())
     waitTime = MIN_WAIT;
+  return false;
 }
 
 bool StationIdentity::buildRegistration(String &body)

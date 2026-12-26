@@ -103,7 +103,10 @@ void MQTT_Client::loop()
   MqttPassword::getInstance().loop(connected());
   if (connected())
   {
-    StationIdentity::getInstance().loop();
+    // The server could not verify the welcome of this boot: send it again in the next ping, or it would not know
+    // until the next restart that this station can change its password
+    if (StationIdentity::getInstance().loop())
+      scheduleRestart();
     answerPassword();
   }
 

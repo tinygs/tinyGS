@@ -40,6 +40,11 @@ const long MIN_TIME_BEFORE_UPDATE = random(60000, 20*60*1000);
 
 void OTA::update()
 {
+#if TEST_API==1
+  // The update server only has production firmware, which would replace the one being tested
+  Log::debug(PSTR("Test firmware: updates are disabled"));
+  return;
+#endif
 #ifdef SECURE_OTA
   WiFiClientSecure client;
 //  if (usingNewCert)

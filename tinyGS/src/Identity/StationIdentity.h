@@ -42,8 +42,8 @@ public:
   // Appends the authentication fields to a JSON object. Leaves it as it was if there is no key.
   bool sign(String &json, const char *topic);
   // Registers the key, and checks once a day that the server still trusts it. Call it only while connected to MQTT:
-  // the server compares the address of both connections.
-  void loop();
+  // the server compares the address of both connections. True when the server has just accepted the key.
+  bool loop();
   // One-time proof received with the credentials: the owner has just added this station.
   void saveTicket(const char *ticket);
 
