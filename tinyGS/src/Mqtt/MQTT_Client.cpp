@@ -111,7 +111,13 @@ void MQTT_Client::loop()
   processRxQueue();
 
   unsigned long now = millis();
-  if (now - lastPing > pingInterval && connected())
+  if (now - lastPing > pingInterval && connected() && StationIdentity::getInstance().isBusy())
+  {
+    // The server restarts the stations that report little free memory, and the registration of the key takes about
+    // 45 kB for some seconds. Look again a bit later, when its memory is free.
+    lastPing = now - pingInterval + pingRetry;
+  }
+  else if (now - lastPing > pingInterval && connected())
   {
     lastPing = now;
     if (scheduledRestart)

@@ -131,6 +131,7 @@ private:
   bool scheduledRestart = false;
 
   const unsigned long pingInterval = 1 * 60 * 1000;
+  const unsigned long pingRetry = 2 * 1000;
   const unsigned long reconnectionInterval = 20 * 1000;
   const unsigned long randomTimeMin = 10 * 1000;
   const unsigned long randomTimeMax = 20 * 1000;
