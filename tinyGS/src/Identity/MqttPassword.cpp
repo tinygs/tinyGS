@@ -104,13 +104,12 @@ void MqttPassword::accepted()
     return;
   scheduled = false;
   if (store.accepted())
-    Log::console(PSTR("The station uses its new MQTT password, version %u"), store.activeVersion());
+    Log::console(PSTR("The station now uses the MQTT password version %u"), store.activeVersion());
 }
 
-void MqttPassword::rejected()
+bool MqttPassword::rejected()
 {
-  if (StationIdentity::isEnabled())
-    store.rejected();
+  return StationIdentity::isEnabled() && store.rejected();
 }
 
 String MqttPassword::versions(uint32_t active, bool next, uint32_t other)
@@ -216,10 +215,10 @@ int MqttPassword::open(const char *text, size_t length, bool anyVersion, uint32_
   return CODE_OK;
 }
 
-void MqttPassword::loop(bool connected)
+bool MqttPassword::loop(bool connected)
 {
   if (!StationIdentity::isEnabled() || running)
-    return;
+    return false;
   if (requested && connected)
   {
     // One of the passwords worked meanwhile: the answer is not needed
@@ -227,9 +226,9 @@ void MqttPassword::loop(bool connected)
     request.answer = "";
   }
   if (connected)
-    return;
-  if (requested)
-    finishRecovery();
+    return false;
+  if (requested && finishRecovery())
+    return true;
 
   const time_t clock = time(nullptr);
   const uint32_t now = clock > (time_t)VALID_TIME ? (uint32_t)clock : 0;
@@ -238,7 +237,7 @@ void MqttPassword::loop(bool connected)
   if (!store.needsRecovery(now, boot))
   {
     scheduled = false;
-    return;
+    return false;
   }
   if (!scheduled)
   {
@@ -247,13 +246,14 @@ void MqttPassword::loop(bool connected)
     scheduled = true;
     scheduledAt = millis();
     recoveryDelay = random(RECOVERY_SPREAD);
-    return;
+    return false;
   }
   if (identity.isReady() && !identity.isBusy() && millis() - scheduledAt >= recoveryDelay)
   {
     scheduled = false;
     startRecovery(now, boot);
   }
+  return false;
 }
 
 bool MqttPassword::startRecovery(uint32_t now, uint32_t boot)
@@ -293,7 +293,7 @@ void MqttPassword::recoveryTask(void *parameter)
   vTaskDelete(NULL);
 }
 
-void MqttPassword::finishRecovery()
+bool MqttPassword::finishRecovery()
 {
   int code = request.status;
   uint32_t version = 0;
@@ -312,4 +312,5 @@ void MqttPassword::finishRecovery()
     Log::console(PSTR("MQTT password recovered, version %u"), version);
   else
     Log::console(PSTR("The MQTT password could not be recovered (%d). Next try in an hour; you can also write it in the config panel"), code);
+  return code == CODE_OK;
 }

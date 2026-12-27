@@ -100,7 +100,12 @@ void MQTT_Client::loop()
 
   PubSubClient::loop();
 
-  MqttPassword::getInstance().loop(connected());
+  if (MqttPassword::getInstance().loop(connected()))
+  {
+    // The waits and the restart were for the refused passwords, not for this one
+    connectionAtempts = 0;
+    lastConnectionAtempt = millis() - randomTime - 1;
+  }
   if (connected())
   {
     // The server could not verify the welcome of this boot: send it again in the next ping, or it would not know
@@ -187,7 +192,11 @@ void MQTT_Client::reconnect()
       case MQTT_CONNECT_BAD_CREDENTIALS:
       case MQTT_CONNECT_UNAUTHORIZED:
       {
-        mqttPassword.rejected();
+        if (mqttPassword.rejected())
+        {
+          Log::console(PSTR("The server refuses this MQTT password, trying the other one"));
+          break;
+        }
         char ipBuffer[16];
         WiFi.localIP().toString().toCharArray(ipBuffer, sizeof(ipBuffer));
         Log::console(PSTR("MQTT authentication failure. You can check the MQTT credentials connecting to the config panel on the ip: %s."), ipBuffer);

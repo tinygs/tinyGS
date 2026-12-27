@@ -120,12 +120,13 @@ const char *PasswordStore::password()
   return useOther ? record.other.password : storage.activePassword();
 }
 
-void PasswordStore::rejected()
+bool PasswordStore::rejected()
 {
   uint8_t &rejections = useOther ? otherRejections : activeRejections;
   if (rejections < UINT8_MAX)
     rejections++;
   useOther = !useOther && record.other.password[0];
+  return useOther;
 }
 
 bool PasswordStore::accepted()

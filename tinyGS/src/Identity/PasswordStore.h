@@ -65,8 +65,8 @@ public:
 
   // Password for the next connection
   const char *password();
-  // The server refused the password. Network failures do not count.
-  void rejected();
+  // The server refused the password. Network failures do not count. True if there is another one left to try.
+  bool rejected();
   // Connected: if it was with the other password, it becomes the active one. True if it did.
   bool accepted();
 

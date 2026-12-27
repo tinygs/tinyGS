@@ -92,6 +92,16 @@ int main()
     check("after a restart it starts with the active one", connect(*new PasswordStore(flash), "third-password", 1) == 1);
   }
 
+  {
+    Flash flash;
+    PasswordStore store(flash);
+    store.password();
+    check("refused with nothing else to try", !store.rejected() && !store.rejected());
+    store.offer(7, "new-password");
+    check("refused with another one to try", store.rejected() && std::string(store.password()) == "new-password");
+    check("both refused", !store.rejected() && std::string(store.password()) == "old-password");
+  }
+
   // Power cut before each write of the whole change: there must always be a password that works
   int cuts = 0;
   for (int cut = 1; cut <= 6; cut++)

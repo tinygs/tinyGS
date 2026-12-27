@@ -37,9 +37,10 @@ public:
 
   const char *get();
   void accepted();
-  void rejected();
-  // Recovery when the server refuses all the passwords
-  void loop(bool connected);
+  // True if the next connection will use another stored password
+  bool rejected();
+  // Recovery when the server refuses all the passwords. True when it has just got the active one: connect at once.
+  bool loop(bool connected);
   // Asking for the password: do not connect nor restart meanwhile
   bool isBusy() const { return running; }
 
@@ -65,7 +66,7 @@ private:
   static String versions(uint32_t active, bool next, uint32_t other);
   int open(const char *text, size_t length, bool anyVersion, uint32_t &version, char *password);
   bool startRecovery(uint32_t now, uint32_t boot);
-  void finishRecovery();
+  bool finishRecovery();
   static void recoveryTask(void *request);
 
   const char *user() override;
