@@ -25,6 +25,7 @@
 #include <base64.h>
 #include "../Logger/Logger.h"
 #include <AioP13.h>
+#include <algorithm>
 //@estbhan
 //04/08/2023
 #include "../BitCode/BitCode.h"
@@ -493,7 +494,9 @@ uint8_t Radio::listen()
   // workaround for radiolib FSX fixed packet definition returning always a size of 255bytes
   if (respLen == 255) respLen = status.modeminfo.len;
 
- uint8_t* respFrame = new uint8_t[respLen];
+ // the received data can be replaced by the "Frame error!" (12 bytes) or "Error_CRC" (9 bytes) marker
+ const size_t minFrameSize = 12;
+ uint8_t* respFrame = new uint8_t[std::max(respLen, minFrameSize)]();
  uint8_t* respFrame_raw = new uint8_t[respLen];
  respLenRaw =  respLen;
 
@@ -593,7 +596,7 @@ uint8_t Radio::listen()
         }
         uint8_t *ax25bin;
         size_t sizeAx25bin=0;
-        ax25bin=new uint8_t[buffSize_pck];
+        ax25bin=new uint8_t[std::max(buffSize_pck, minFrameSize)]();
         frame_error=BitCode::nrz2ax25(respFrame_fsk,buffSize_pck,ax25bin,&sizeAx25bin,status.modeminfo.framing);
         delete[] respFrame_fsk; // Clean up respFrame_fsk
         if (frame_error!=0){
@@ -621,7 +624,7 @@ uint8_t Radio::listen()
       if (status.modeminfo.framing==2){ //framing=2 -> PN9(Fixed 8 bits shift) de-scrambler
         uint8_t *salida;
         size_t sizeSalida=0;              
-        salida=new uint8_t[respLen];
+        salida=new uint8_t[std::max(respLen, minFrameSize)]();
         BitCode::pn9(respFrame,respLen,salida);
         delete[] respFrame; // Clean up original respFrame before reassignment
         respFrame=salida;
@@ -630,7 +633,9 @@ uint8_t Radio::listen()
       ConfigManager::getInstance().getBoardConfig(board);
       // check CRC by software if pckt is <65 bytes, of if it's bigger only for modules SX126x 
       if (frame_error==0 && status.modeminfo.crc_by_sw && ( board.L_radio==RADIO_SX1268 || board.L_radio==RADIO_SX1262 || respLen < 65 )){
-        size_t newsize=respLen-status.modeminfo.crc_nbytes;
+        // a packet shorter than its CRC is handled as a CRC error
+        bool too_short = respLen < 2 || respLen < status.modeminfo.crc_nbytes;
+        size_t newsize= too_short ? 0 : respLen-status.modeminfo.crc_nbytes;
         RadioLibCRCInstance.size = status.modeminfo.crc_nbytes*8;
         RadioLibCRCInstance.poly = status.modeminfo.crc_poly;
         RadioLibCRCInstance.init = status.modeminfo.crc_init;
@@ -643,8 +648,8 @@ uint8_t Radio::listen()
         //If the input is not reflected (refIn=false) then the CRC calculation is computed
         //with the two last bytes directly taken from respFrame.
         uint8_t msb,lsb,msbinv,lsbinv;
-        msb=respFrame[respLen-2];
-        lsb=respFrame[respLen-1];
+        msb= too_short ? 0 : respFrame[respLen-2];
+        lsb= too_short ? 0 : respFrame[respLen-1];
         BitCode::invierte_bits_de_un_byte(msb,&msbinv);
         BitCode::invierte_bits_de_un_byte(lsb,&lsbinv);
         uint16_t crcfield=0;
@@ -665,7 +670,7 @@ uint8_t Radio::listen()
              }
            }
         packet_logged=true;
-        if (fcs!=crcfield){
+        if (too_short || fcs!=crcfield){
             status.lastPacketInfo.crc_error = true;
             Log::consoleAsync(PSTR("Error_CRC"));
             const char cad[] = "Error_CRC";
