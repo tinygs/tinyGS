@@ -26,7 +26,11 @@
 #include <HTTPUpdate.h>
 
 constexpr auto TIME_BETTWEN_UPDATE_CHECK = 3600000;
+#if TEST_API==1
+constexpr auto OTA_URL = "https://ota-test.tinygs.com/updates/tinygs.bin";
+#else
 constexpr auto OTA_URL = "https://ota.tinygs.com/updates/tinygs.bin";
+#endif
 
 #ifdef SECURE_OTA
 #include "../certs.h"

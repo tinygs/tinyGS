@@ -42,10 +42,14 @@ void OTA::update()
 {
 #ifdef SECURE_OTA
   WiFiClientSecure client;
+#if TEST_API==1
+  client.setInsecure(); // same reason as in MQTT_credentials.cpp
+#else
 //  if (usingNewCert)
     client.setCACert(newRoot_CA);
 //  else
 //    client.setCACert(DSTroot_CA);
+#endif
 #else
   WiFiClient client;
 #endif
