@@ -430,17 +430,9 @@ void ConfigManager::handleRefreshConsole()
     }
     do
     {
-      char *tmp;
-      size_t len;
-      Log::getLog(counter, &tmp, &len);
-      if (len)
-      {
-        char stemp[len + 1];
-        memcpy(stemp, tmp, len);
-        stemp[len - 1] = '\n';
-        stemp[len] = '\0';
-        server.sendContent(stemp);
-      }
+      String line;
+      if (Log::getLog(counter, line))
+        server.sendContent(line + "\n");
       counter++;
       counter &= 0xFF;
       if (!counter)
