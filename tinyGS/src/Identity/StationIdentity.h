@@ -46,6 +46,8 @@ public:
   bool loop();
   // One-time proof received with the credentials: the owner has just added this station.
   void saveTicket(const char *ticket);
+  // The server does not know the key of this station: register it again soon, without waiting for the daily check.
+  void requestRegistration();
 
   bool isReady() const { return ready; }
   bool isBusy() const { return running; }

@@ -656,6 +656,14 @@ void MQTT_Client::manageMQTTData(char *topic, uint8_t *payload, unsigned int len
     return; // no ack
   }
 
+  if (!strcmp(command, commandStationKey))
+  {
+    // Never for all the stations at once
+    if (!global)
+      StationIdentity::getInstance().requestRegistration();
+    return; // no ack
+  }
+
   if (!strcmp(command, commandWeblogin))
   {
     Log::consoleAsync(PSTR("Weblogin: %.*s"), length, payload);

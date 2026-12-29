@@ -180,6 +180,23 @@ void StationIdentity::saveTicket(const char *ticket)
   lastAttempt = millis();
 }
 
+void StationIdentity::requestRegistration()
+{
+  // Without the mark the registration is already on its way, or being tried again
+  if (!ready || !registered)
+    return;
+  Preferences store;
+  if (store.begin(NVS_NAMESPACE, false))
+  {
+    store.remove(NVS_REGISTERED);
+    store.end();
+  }
+  registered = false;
+  waitTime = FIRST_WAIT + random(3 * FIRST_WAIT); // the server may ask many stations at the same time
+  lastAttempt = millis();
+  Log::console(PSTR("The server asks for the station key, registering it again"));
+}
+
 bool StationIdentity::loop()
 {
   if (!ready || running)

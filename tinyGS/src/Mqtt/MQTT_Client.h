@@ -177,6 +177,7 @@ private:
   const char* commandSetName PROGMEM= "set_name"; 
   const char* commandSetPassword PROGMEM= "set_password"; 
   const char* commandNmc PROGMEM = "nmc";
+  const char* commandStationKey PROGMEM = "station_key";
 
 };
 
