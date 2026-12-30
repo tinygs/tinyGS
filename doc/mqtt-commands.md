@@ -45,8 +45,8 @@ Each station creates its own P-256 key the first time it connects and keeps it i
 firmware does not remove it; erasing the whole flash does.
 
 The station and the server get the same authentication key from their keys (ECDH and HKDF-SHA256), so nothing
-secret is sent. The public key of the server is in `tinyGS/src/Identity/ServerKey.h`, one per environment. A build
-for an environment without a key neither signs nor registers.
+secret is sent. The public keys of the servers are in `tinyGS/src/Identity`: `ServerKeyProduction.h`, used by default,
+and `ServerKeyTest.h`, for builds with `TEST_API=1`. They are public, so a fork builds with them and needs nothing else.
 
 ## Signed messages
 
