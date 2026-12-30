@@ -409,15 +409,10 @@ esp_err_t TinyGSWebServer::handleRefreshConsole(httpd_req_t* req) {
     if (!counter) counter = Log::getLogIdx();
 
     do {
-      char* tmp;
-      size_t len;
-      Log::getLog(counter, &tmp, &len);
-      if (len) {
-        char stemp[len + 1];
-        memcpy(stemp, tmp, len);
-        stemp[len - 1] = '\n';
-        stemp[len] = '\0';
-        response += stemp;
+      String line;
+      if (Log::getLog(counter, line)) {
+        response += line;
+        response += '\n';
       }
       counter++;
       counter &= 0xFF;

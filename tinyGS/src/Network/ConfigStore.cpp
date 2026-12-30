@@ -18,6 +18,7 @@
 */
 
 #include "ConfigStore.h"
+#include "../Identity/MqttPassword.h"
 #include "../Logger/Logger.h"
 #include <EEPROM.h>
 #include <RadioLib.h>
@@ -778,6 +779,7 @@ void ConfigStore::resetAllConfig() {
   _modemStartup[0] = '\0';
   _advancedConfig[0] = '\0';
   _ifaceMode = InterfaceMode::WIFI_ONLY;
+  MqttPassword::getInstance().erase();
   save();
 }
 

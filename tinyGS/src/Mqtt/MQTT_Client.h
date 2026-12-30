@@ -24,6 +24,7 @@
 #include "../Network/INetworkAware.h"
 #include "../Status.h"
 #include <mqtt_client.h>
+#include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/queue.h>
@@ -86,7 +87,20 @@ private:
 
   // esp-mqtt handle
   esp_mqtt_client_handle_t _client = nullptr;
-  bool _mqttConnected = false;
+  std::atomic<bool> _mqttConnected{false};
+
+  // Every signed message goes out from the main loop: the server expects the counters in order, and a lock around
+  // sign + publish could deadlock with the one that esp-mqtt holds during its events. So the esp-mqtt task only
+  // leaves these requests, and loop() handles them.
+  std::atomic<bool> _connectedEvent{false};
+  std::atomic<bool> _refusedEvent{false};      // the server refused the user or the password
+  std::atomic<bool> _statusRequested{false};
+  std::atomic<bool> _advParametersRequested{false};
+  std::atomic<bool> _stationKeyRequested{false};
+  bool _refused = false;                       // only for the esp-mqtt task
+  SemaphoreHandle_t _passwordMutex;            // never held while publishing
+  String _passwordCommand;
+
   bool _networkAvailable = false;
 
   String buildTopic(const char* baseTopic, const char* cmnd);
@@ -102,7 +116,11 @@ private:
   void processRxQueue();
   void sendRxFromQueue(const RxPacketMessage& msg);
   int  voltage();
-  void mqttPublish(const char* topic, const char* data, int len = 0, int qos = 0, bool retain = false);
+  void destroyClient();
+  void handleRequests();
+  void answerPassword();
+  bool publishSigned(const String& topic, const char* text);
+  bool mqttPublish(const char* topic, const char* data, int len = 0, int qos = 0, bool retain = false);
 
   // Static event handler for esp-mqtt C callback
   static void mqttEventHandler(void* handler_args, esp_event_base_t base, int32_t event_id, void* event_data);
@@ -122,6 +140,7 @@ private:
   bool scheduledRestart = false;
 
   const unsigned long pingInterval = 1 * 60 * 1000;
+  const unsigned long pingRetry = 2 * 1000;
   const unsigned long reconnectionInterval = 20 * 1000;
   const unsigned long randomTimeMin = 10 * 1000;
   const unsigned long randomTimeMax = 20 * 1000;
@@ -140,6 +159,7 @@ private:
   const char* topicStatus        PROGMEM = "status";
   const char* topicRx            PROGMEM = "rx";
   const char* topicGet_adv_prm   PROGMEM = "get_adv_prm";
+  const char* topicNmc           PROGMEM = "nmc";
 
   // command
   const char* commandBatchConf       PROGMEM = "batch_conf";
@@ -166,6 +186,8 @@ private:
   const char* commandSetPosParameters  PROGMEM = "set_pos_prm";
   const char* commandSetName         PROGMEM = "set_name";
   const char* commandSetPassword     PROGMEM = "set_password";
+  const char* commandNmc             PROGMEM = "nmc";
+  const char* commandStationKey      PROGMEM = "station_key";
 };
 
 #endif

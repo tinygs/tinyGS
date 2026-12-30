@@ -81,6 +81,7 @@
 #include "src/Logger/Logger.h"
 #include "time.h"
 #include "src/Mqtt/MQTT_credentials.h"
+#include "src/Identity/StationIdentity.h"
 #include "src/Improv/tinygs_improv.h"
 #include "src/Power/Power.h"
 #include <Wire.h>
@@ -312,7 +313,6 @@ bool mqttAutoconf() {
   String result = mqttCredentials.fetchCredentials();
   if (result == "") return false;
 
-  Log::debug("result: %s", result.c_str());
   delay(1000);
 
   StaticJsonDocument<1024> doc;
@@ -333,7 +333,6 @@ bool mqttAutoconf() {
     const char* mqttPort = doc["mqtt"]["port"];
 
     Log::debug("MQTT User: %s", mqttUser);
-    Log::debug("MQTT Pass: %s", mqttPass);
     Log::debug("MQTT Server: %s", mqttServer);
     Log::debug("MQTT Port: %s", mqttPort);
 
@@ -354,7 +353,7 @@ bool mqttAutoconf() {
     }
     if (doc["config"].containsKey("adminPw")) {
       const char* adminPw = doc["config"]["adminPw"];
-      Log::console("Admin Password: %s", adminPw);
+      Log::console("Admin password received");
       configStore.setApPassword(adminPw);
     }
     if (doc["config"].containsKey("latitude") && doc["config"].containsKey("longitude")) {
@@ -371,6 +370,9 @@ bool mqttAutoconf() {
       configStore.setTZ(tz);
     }
   }
+
+  if (doc.containsKey("ticket"))
+    StationIdentity::getInstance().saveTicket(doc["ticket"]);
 
   configStore.save();
   return true;

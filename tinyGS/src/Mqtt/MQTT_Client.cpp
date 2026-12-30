@@ -29,12 +29,15 @@
 #include "../Logger/Logger.h"
 #include "../certs.h"
 #include "../Network/ConnectionManager.h"
+#include "../Identity/StationIdentity.h"
+#include "../Identity/MqttPassword.h"
 #include <esp_ota_ops.h>
 #include <WiFi.h>
 
 MQTT_Client::MQTT_Client() {
   randomTime = random(randomTimeMax - randomTimeMin) + randomTimeMin;
   radioConfigMutex = xSemaphoreCreateMutex();
+  _passwordMutex = xSemaphoreCreateMutex();
   rxQueue = xQueueCreate(RX_QUEUE_SIZE, sizeof(RxPacketMessage));
   if (rxQueue == NULL) {
     LOG_CONSOLE(PSTR("ERROR: Failed to create RX packet queue"));
@@ -64,6 +67,7 @@ void MQTT_Client::onConnected(IPAddress ip, ActiveInterface iface) {
 void MQTT_Client::onDisconnected() {
   _networkAvailable = false;
   _mqttConnected = false;
+  _connectedEvent = false;
   status.mqtt_connected = false;
   if (_client) {
     esp_mqtt_client_stop(_client);
@@ -91,9 +95,10 @@ void MQTT_Client::handleMqttEvent(esp_mqtt_event_handle_t event) {
       _mqttConnected = true;
       status.mqtt_connected = true;
       connectionAttempts = 0;
-      lastPing = millis(); // reset ping timer so loop() won't fire a ping before welcome
+      _refused = false;
+      _refusedEvent = false;
       subscribeToAll();
-      sendWelcome();
+      _connectedEvent = true; // loop() sends the welcome
       break;
 
     case MQTT_EVENT_DISCONNECTED:
@@ -105,6 +110,10 @@ void MQTT_Client::handleMqttEvent(esp_mqtt_event_handle_t event) {
       // incrementing here would trip the restart watchdog spuriously.
       if (_networkAvailable) {
         connectionAttempts++;
+      }
+      if (_refused) {
+        _refused = false;
+        _refusedEvent = true; // after counting the attempt: loop() destroys the client
       }
       break;
 
@@ -137,6 +146,8 @@ void MQTT_Client::handleMqttEvent(esp_mqtt_event_handle_t event) {
         LOG_ERROR(PSTR("MQTT transport error"));
       } else if (event->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED) {
         LOG_CONSOLE(PSTR("MQTT connection refused, code: %d"), event->error_handle->connect_return_code);
+        _refused = event->error_handle->connect_return_code == MQTT_CONNECTION_REFUSE_BAD_USERNAME ||
+                   event->error_handle->connect_return_code == MQTT_CONNECTION_REFUSE_NOT_AUTHORIZED;
       }
       break;
 
@@ -145,13 +156,21 @@ void MQTT_Client::handleMqttEvent(esp_mqtt_event_handle_t event) {
   }
 }
 
-void MQTT_Client::begin() {
-  ConfigStore& cfg = ConfigStore::getInstance();
-
+void MQTT_Client::destroyClient() {
   if (_client) {
     esp_mqtt_client_destroy(_client);
     _client = nullptr;
   }
+  _mqttConnected = false;
+  _connectedEvent = false;
+  _refusedEvent = false;
+}
+
+void MQTT_Client::begin() {
+  ConfigStore& cfg = ConfigStore::getInstance();
+  const char* password = MqttPassword::getInstance().get();
+
+  destroyClient();
 
   uint64_t chipId = ESP.getEfuseMac();
   char clientId[13];
@@ -170,7 +189,7 @@ void MQTT_Client::begin() {
   mqtt_cfg.broker.address.uri = uri.c_str();
   mqtt_cfg.broker.verification.certificate = newRoot_CA;
   mqtt_cfg.credentials.username = cfg.getMqttUser();
-  mqtt_cfg.credentials.authentication.password = cfg.getMqttPass();
+  mqtt_cfg.credentials.authentication.password = password;
   mqtt_cfg.credentials.client_id = clientId;
   mqtt_cfg.session.last_will.topic = lwtTopic.c_str();
   mqtt_cfg.session.last_will.msg = "0";
@@ -185,7 +204,7 @@ void MQTT_Client::begin() {
   mqtt_cfg.uri = uri.c_str();
   mqtt_cfg.cert_pem = newRoot_CA;
   mqtt_cfg.username = cfg.getMqttUser();
-  mqtt_cfg.password = cfg.getMqttPass();
+  mqtt_cfg.password = password;
   mqtt_cfg.client_id = clientId;
   mqtt_cfg.lwt_topic = lwtTopic.c_str();
   mqtt_cfg.lwt_msg = "0";
@@ -219,22 +238,37 @@ void MQTT_Client::loop() {
         cfg.getMqttPass()[0]   == '\0') return;
   }
 
-  // Credentials just became available (e.g. after OTP autoconfig) — start the client
-  // or jitter timer has elapsed from onConnected()
-  if (!_client) {
-    if (_pendingConnectAt == 0)
-      _pendingConnectAt = millis() + randomTime; // first time we see credentials, arm the timer
-    if (millis() >= _pendingConnectAt) {
-      _pendingConnectAt = 0;
-      begin();
-    }
-    return;
+  MqttPassword& mqttPassword = MqttPassword::getInstance();
+
+  // esp-mqtt would try again with the same password: create the client again, maybe with another one
+  if (_refusedEvent.exchange(false)) {
+    if (mqttPassword.rejected())
+      LOG_CONSOLE(PSTR("The server refuses this MQTT password, trying the other one"));
+    else
+      LOG_CONSOLE(PSTR("MQTT authentication failure. You can check the MQTT credentials connecting to the config panel on the ip: %s."),
+                  ConnectionManager::getInstance().getLocalIP().toString().c_str());
+    destroyClient();
+    _pendingConnectAt = millis() + reconnectionInterval * connectionAttempts + randomTime;
+  }
+
+  if (_connectedEvent.exchange(false)) {
+    mqttPassword.accepted();
+    StationIdentity::getInstance().begin();
+    lastPing = millis();
+    sendWelcome();
+  }
+
+  if (mqttPassword.loop(_mqttConnected)) {
+    // The waits and the restart were for the refused passwords, not for this one
+    destroyClient();
+    connectionAttempts = 0;
+    _pendingConnectAt = millis();
   }
 
   // Connection timeout handling
   if (!_mqttConnected) {
     status.mqtt_connected = false;
-    if (connectionAttempts > connectionTimeout) {
+    if (connectionAttempts > connectionTimeout && !mqttPassword.isBusy()) {
       LOG_CONSOLE(PSTR("Unable to connect to MQTT Server after many attempts. Restarting..."));
       ConfigStore& cfg = ConfigStore::getInstance();
       if (cfg.getLowPower()) {
@@ -255,12 +289,38 @@ void MQTT_Client::loop() {
     }
   }
 
+  // Credentials just became available (e.g. after OTP autoconfig) — start the client
+  // or jitter timer has elapsed from onConnected()
+  if (!_client) {
+    if (_pendingConnectAt == 0)
+      _pendingConnectAt = millis() + randomTime; // first time we see credentials, arm the timer
+    // Two TLS connections at once may not fit in memory
+    if (!mqttPassword.isBusy() && (long)(millis() - _pendingConnectAt) >= 0) {
+      _pendingConnectAt = 0;
+      begin();
+    }
+    return;
+  }
+
+  if (_mqttConnected) {
+    // The server could not verify the welcome of this boot: send it again in the next ping, or it would not know
+    // until the next restart that this station can change its password
+    if (StationIdentity::getInstance().loop())
+      scheduleRestart();
+    handleRequests();
+    answerPassword();
+  }
+
   // Process RX queue
   processRxQueue();
 
   // Periodic ping
   unsigned long now = millis();
-  if (now - lastPing > pingInterval && _mqttConnected) {
+  if (now - lastPing > pingInterval && _mqttConnected && StationIdentity::getInstance().isBusy()) {
+    // The server restarts the stations that report little free memory, and the registration of the key takes about
+    // 45 kB for some seconds. Look again a bit later, when its memory is free.
+    lastPing = now - pingInterval + pingRetry;
+  } else if (now - lastPing > pingInterval && _mqttConnected) {
     lastPing = now;
     if (scheduledRestart) {
       sendWelcome();
@@ -283,20 +343,61 @@ void MQTT_Client::loop() {
       char buffer[256];
       serializeJson(doc, buffer);
       LOG_DEBUG(PSTR("%s"), buffer);
-      mqttPublish(buildTopic(teleTopic, topicPing).c_str(), buffer);
+      publishSigned(buildTopic(teleTopic, topicPing), buffer);
     }
   }
 }
 
-void MQTT_Client::mqttPublish(const char* topic, const char* data, int len, int qos, bool retain) {
-  if (!_client || !_mqttConnected) return;
+bool MQTT_Client::mqttPublish(const char* topic, const char* data, int len, int qos, bool retain) {
+  if (!_client || !_mqttConnected) return false;
   if (len == 0) len = strlen(data);
-  esp_mqtt_client_publish(_client, topic, data, len, qos, retain ? 1 : 0);
+  if (esp_mqtt_client_publish(_client, topic, data, len, qos, retain ? 1 : 0) >= 0) return true;
+  LOG_ERROR(PSTR("Message not sent to %s (%d bytes)"), topic, len);
+  return false;
+}
+
+// Every message is signed here, just before sending it: the server expects the counters in order, and the received
+// packets may have waited in the queue. Without a key it is sent as it is. Call it only from the main loop.
+bool MQTT_Client::publishSigned(const String& topic, const char* text) {
+  if (!_client || !_mqttConnected) return false;
+  String json(text);
+  StationIdentity::getInstance().sign(json, topic.c_str());
+  return mqttPublish(topic.c_str(), json.c_str(), json.length());
+}
+
+// What the esp-mqtt task asked for
+void MQTT_Client::handleRequests() {
+  if (_stationKeyRequested.exchange(false))
+    StationIdentity::getInstance().requestRegistration();
+  if (_statusRequested.exchange(false))
+    sendStatus();
+  if (_advParametersRequested.exchange(false))
+    sendAdvParameters();
+
+  String command;
+  xSemaphoreTake(_passwordMutex, portMAX_DELAY);
+  if (_passwordCommand.length()) {
+    command = _passwordCommand;
+    _passwordCommand = "";
+  }
+  xSemaphoreGive(_passwordMutex);
+  if (command.length())
+    MqttPassword::getInstance().receive((const uint8_t*)command.c_str(), command.length());
+}
+
+// The decryption is too slow for the event handler, so the command waits until here
+void MQTT_Client::answerPassword() {
+  String text;
+  if (!MqttPassword::getInstance().process(text))
+    return;
+  const String topic = buildTopic(teleTopic, topicNmc);
+  if (StationIdentity::getInstance().sign(text, topic.c_str()))
+    mqttPublish(topic.c_str(), text.c_str(), text.length());
 }
 
 String MQTT_Client::buildTopic(const char* baseTopic, const char* cmnd) {
   ConfigStore& cfg = ConfigStore::getInstance();
-  static char topicBuffer[128];
+  char topicBuffer[128]; // not static: the main loop and the esp-mqtt task use it
 
   const char* user = cfg.getMqttUser();
   const char* station = cfg.getThingName();
@@ -336,7 +437,7 @@ void MQTT_Client::sendWelcome() {
   char clientId[13];
   sprintf(clientId, "%04X%08X", (uint16_t)(chipId >> 32), (uint32_t)chipId);
 
-  const size_t capacity = JSON_ARRAY_SIZE(2) + JSON_OBJECT_SIZE(20) + 512;
+  const size_t capacity = JSON_ARRAY_SIZE(2) + JSON_OBJECT_SIZE(24) + 512;
   DynamicJsonDocument doc(capacity);
   JsonArray station_location = doc.createNestedArray("station_location");
   station_location.add(cfg.getLatitude());
@@ -367,9 +468,10 @@ void MQTT_Client::sendWelcome() {
   if (cfg.getBoardConfig(board))
     doc["radioChip"] = board.L_radio;
 
-  char buffer[1048];
-  serializeJson(doc, buffer);
-  mqttPublish(buildTopic(teleTopic, topicWelcome).c_str(), buffer);
+  String text;
+  serializeJson(doc, text);
+  MqttPassword::getInstance().addVersions(text);
+  publishSigned(buildTopic(teleTopic, topicWelcome), text.c_str());
 }
 
 void MQTT_Client::sendRx(String packet, bool noisy, String raw_packet) {
@@ -417,7 +519,7 @@ void MQTT_Client::sendRx(String packet, bool noisy, String raw_packet) {
 
   serializeJson(doc, buffer, bufferSize);
   LOG_DEBUG_ASYNC(PSTR("%s"), buffer);
-  mqttPublish(buildTopic(teleTopic, topicRx).c_str(), buffer, bufferSize - 1);
+  publishSigned(buildTopic(teleTopic, topicRx), buffer);
   free(buffer);
 }
 
@@ -469,7 +571,7 @@ void MQTT_Client::sendRxFromQueue(const RxPacketMessage& msg) {
 
   serializeJson(doc, buffer, bufferSize);
   LOG_DEBUG_ASYNC(PSTR("%s"), buffer);
-  mqttPublish(buildTopic(teleTopic, topicRx).c_str(), buffer, bufferSize - 1);
+  publishSigned(buildTopic(teleTopic, topicRx), buffer);
   free(buffer);
 }
 
@@ -582,7 +684,7 @@ void MQTT_Client::sendStatus() {
 
   char buffer[1024];
   serializeJson(doc, buffer);
-  mqttPublish(buildTopic(statTopic, topicStatus).c_str(), buffer);
+  publishSigned(buildTopic(statTopic, topicStatus), buffer);
 }
 
 void MQTT_Client::sendAdvParameters() {
@@ -592,12 +694,14 @@ void MQTT_Client::sendAdvParameters() {
   char buffer[512];
   serializeJson(doc, buffer);
   LOG_DEBUG(PSTR("%s"), buffer);
-  mqttPublish(buildTopic(teleTopic, topicGet_adv_prm).c_str(), buffer);
+  publishSigned(buildTopic(teleTopic, topicGet_adv_prm), buffer);
 }
 
 void MQTT_Client::sendWeblogin() {
   LOG_DEBUG(PSTR("Asking for weblogin link"));
-  mqttPublish(buildTopic(teleTopic, "get_weblogin").c_str(), "1");
+  // An object, because a bare number has no place for the signature. The server only looks at the topic.
+  if (!publishSigned(buildTopic(teleTopic, "get_weblogin"), "{\"v\":1}"))
+    LOG_ERROR(PSTR("Weblogin link request by mqtt failed"));
 }
 
 bool isValidFrequency(uint8_t radio, float f) {
@@ -641,6 +745,13 @@ void MQTT_Client::manageMQTTData(char* topic, uint8_t* payload, unsigned int len
     return;
   }
 
+  if (!strcmp(command, commandStationKey)) {
+    // Never for all the stations at once
+    if (!global)
+      _stationKeyRequested = true;
+    return; // no ack
+  }
+
   if (!strcmp(command, commandWeblogin)) {
     LOG_CONSOLE_ASYNC(PSTR("Weblogin: %.*s"), length, payload);
     return;
@@ -667,7 +778,7 @@ void MQTT_Client::manageMQTTData(char* topic, uint8_t* payload, unsigned int len
   }
 
   if (!strcmp(command, commandStatus)) {
-    sendStatus();
+    _statusRequested = true;
     return;
   }
 
@@ -909,6 +1020,15 @@ void MQTT_Client::manageMQTTData(char* topic, uint8_t* payload, unsigned int len
     return;
   }
 
+  if (!strcmp(command, commandNmc)) {
+    // Only the last one matters
+    xSemaphoreTake(_passwordMutex, portMAX_DELAY);
+    _passwordCommand = "";
+    _passwordCommand.concat((const char*)payload, length);
+    xSemaphoreGive(_passwordMutex);
+    return; // answered with tele/nmc
+  }
+
   if (!strcmp(command, commandSetPassword)) {
     uint16_t passResult = manageSetPassword((char*)payload, length);
     if (passResult == 0) {
@@ -919,8 +1039,7 @@ void MQTT_Client::manageMQTTData(char* topic, uint8_t* payload, unsigned int len
   }
 
   if (!strcmp(command, commandGetAdvParameters)) {
-    sendAdvParameters();
-    result = 0;
+    _advParametersRequested = true;
     return;
   }
 

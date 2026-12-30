@@ -35,7 +35,7 @@ esptool.py --chip esp32-s3 merge_bin -o esp32_s3_%VERSION%_merged.bin --flash_mo
   0x10000 %build_dir%\%esp32s3_dir%\firmware.bin
 
 esptool.py --chip esp32-c3 merge_bin -o esp32_c3_%VERSION%_merged.bin --flash_mode dio --flash_size 4MB ^
-  0x1000  %build_dir%\%esp32c3_dir%\bootloader.bin ^
+  0x0  %build_dir%\%esp32c3_dir%\bootloader.bin ^
   0x8000  %build_dir%\%esp32c3_dir%\partitions.bin ^
   0x10000 %build_dir%\%esp32c3_dir%\firmware.bin
 

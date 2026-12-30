@@ -210,8 +210,9 @@ void Log::AddLog(Log::LoggingLevels level, const char* logData)
   char timeStr[10];  // "13:45:21 "
   time_t currentTime = time (NULL);
   if (currentTime > 0) {
-      struct tm *timeinfo = localtime (&currentTime);
-      snprintf_P (timeStr, sizeof (timeStr), "%02d:%02d:%02d ", timeinfo->tm_hour, timeinfo->tm_min, timeinfo->tm_sec);
+      struct tm timeinfo;
+      localtime_r (&currentTime, &timeinfo);
+      snprintf_P (timeStr, sizeof (timeStr), "%02d:%02d:%02d ", timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
   }
   else {
       timeStr[0] = '\0';
@@ -258,18 +259,9 @@ void Log::AddLog(Log::LoggingLevels level, const char* logData)
     it++;                                // Skip delimiting "\1"
     memmove(log, it, MAX_LOG_SIZE -(it-log));  // Move buffer forward to remove oldest log line
   }
-
-  // Build the new entry in a temporary buffer to avoid UB from
-  // overlapping source/destination in snprintf(log, ..., log, ...).
-  char entry[MAX_ASYNC_LOG_SIZE + 12];  // entry data + idx + time + delimiter
-  int entryLen = snprintf_P(entry, sizeof(entry), PSTR("%c%s%s\1"), logIdx++, timeStr, logData);
-  if (entryLen > 0) {
-    size_t currentLen = strlen(log);
-    size_t toCopy = (size_t)entryLen;
-    if (currentLen + toCopy < MAX_LOG_SIZE) {
-      memcpy(log + currentLen, entry, toCopy + 1);  // +1 for '\0'
-    }
-  }
+  
+  const size_t used = strlen(log);
+  snprintf_P(log + used, sizeof(log) - used, PSTR("%c%s%s\1"), logIdx++, timeStr, logData);
 
   logIdx &= 0xFF;
   if (!logIdx) 
@@ -280,28 +272,31 @@ void Log::AddLog(Log::LoggingLevels level, const char* logData)
   }
 }
 
-void Log::getLog(uint32_t idx, char** entry_pp, size_t* len_p)
+bool Log::getLog(uint32_t idx, String& entry)
 {
-  char* entry_p = nullptr;
-  size_t len = 0;
+  // The buffer moves with every message: search and copy with the lock taken
+  if (logMutex && xSemaphoreTake(logMutex, pdMS_TO_TICKS(100)) != pdTRUE)
+    return false;
 
+  bool found = false;
   if (idx) {
     char* it = log;
     do {
       uint32_t cur_idx = *it;
       it++;
       size_t tmp = strchrspn(it, '\1');
-      tmp++;                             // Skip terminating '\1'
       if (cur_idx == idx) {              // Found the requested entry
-        len = tmp;
-        entry_p = it;
+        entry = "";
+        found = entry.concat(it, tmp);
         break;
       }
-      it += tmp;
+      it += tmp + 1;                     // Skip terminating '\1'
     } while (it < log + MAX_LOG_SIZE && *it != '\0');
   }
-  *entry_pp = entry_p;
-  *len_p = len;
+
+  if (logMutex)
+    xSemaphoreGive(logMutex);
+  return found;
 }
 
 // Get span until single character in string
