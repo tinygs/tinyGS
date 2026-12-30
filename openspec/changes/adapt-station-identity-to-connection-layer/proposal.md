@@ -13,7 +13,7 @@
 - Read the web console log as a copy taken under the log lock.
 - Stop writing passwords and the credentials answer to the log during the automatic configuration.
 - Remove `ConfigManager.cpp`, which the merge would bring back.
-- Set the firmware version to 2612302, the one of the merged branch.
+- Set the firmware version to 2701011.
 
 ## Capabilities
 
