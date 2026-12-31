@@ -1119,47 +1119,52 @@ esp_err_t TinyGSWebServer::handleFirmwarePost(httpd_req_t* req) {
   bool updateStarted = false;
   bool updateError = false;
   int remaining = contentLen;
-  bool headerSkipped = false;
+  int headerLen = 0; // bytes of the multipart header received so far
 
   while (remaining > 0) {
-    int toRead = remaining > 1024 ? 1024 : remaining;
-    int received = httpd_req_recv(req, buf, toRead);
+    int toRead = remaining > 1024 - headerLen ? 1024 - headerLen : remaining;
+    int received = httpd_req_recv(req, buf + headerLen, toRead);
     if (received <= 0) {
       updateError = true;
       break;
     }
     remaining -= received;
 
-    // Skip multipart headers on first chunk
-    if (!headerSkipped) {
+    // Skip the multipart header, which may arrive in several pieces
+    if (!updateStarted) {
+      const int bufLen = headerLen + received;
       // Find the double CRLF that ends the multipart header
-      char* bodyStart = strstr(buf, "\r\n\r\n");
-      if (bodyStart) {
-        bodyStart += 4;
-        int headerLen = bodyStart - buf;
-        int dataLen = received - headerLen;
+      char* bodyStart = (char*)memmem(buf, bufLen, "\r\n\r\n", 4);
+      if (!bodyStart) {
+        headerLen = bufLen;
+        if (headerLen < 1024) continue;
+        updateError = true; // too long to be a multipart header
+        break;
+      }
+      bodyStart += 4;
+      int dataLen = bufLen - (bodyStart - buf);
+      headerLen = 0; // the next pieces use the whole buffer
 
-        if (!Update.begin(contentLen - headerLen)) {
-          updateError = true;
-          break;
-        }
-        updateStarted = true;
-        if (Update.write((uint8_t*)bodyStart, dataLen) != (size_t)dataLen) {
-          updateError = true;
-          break;
-        }
-        headerSkipped = true;
+      if (!Update.begin(dataLen + remaining)) {
+        updateError = true;
+        break;
+      }
+      updateStarted = true;
+      if (Update.write((uint8_t*)bodyStart, dataLen) != (size_t)dataLen) {
+        updateError = true;
+        break;
       }
       continue;
     }
 
-    if (updateStarted) {
-      if (Update.write((uint8_t*)buf, received) != (size_t)received) {
-        updateError = true;
-        break;
-      }
+    if (Update.write((uint8_t*)buf, received) != (size_t)received) {
+      updateError = true;
+      break;
     }
   }
+
+  // Nothing was written: do not say that it was, nor restart
+  if (!updateStarted) updateError = true;
 
   free(buf);
 
