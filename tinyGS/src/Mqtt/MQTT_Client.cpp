@@ -166,6 +166,14 @@ void MQTT_Client::destroyClient() {
   _refusedEvent = false;
 }
 
+void MQTT_Client::releaseConnection() {
+  if (!_client) return;
+  destroyClient();
+  status.mqtt_connected = false;
+  connectionAttempts = 0; // this disconnection is not a failure
+  _pendingConnectAt = millis() + randomTime;
+}
+
 void MQTT_Client::begin() {
   ConfigStore& cfg = ConfigStore::getInstance();
   const char* password = MqttPassword::getInstance().get();
@@ -741,7 +749,7 @@ void MQTT_Client::manageMQTTData(char* topic, uint8_t* payload, unsigned int len
     ESP.restart();
 
   if (!strcmp(command, commandUpdate)) {
-    OTA::update();
+    OTA::requestUpdate(); // its TLS connection does not fit in the stack of the esp-mqtt task
     return;
   }
 

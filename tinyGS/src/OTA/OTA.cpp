@@ -33,15 +33,29 @@
 #include "../Network/ConfigStore.h"
 #include "../Status.h"
 #include "../Logger/Logger.h"
+#include "../Mqtt/MQTT_Client.h"
+#include <esp_heap_caps.h>
 
 extern Status status;
 bool usingNewCert = true;
 const long MIN_TIME_BEFORE_UPDATE = random(60000, 20*60*1000);
 
+std::atomic<bool> OTA::updateRequested{false};
+
+// ESP.getFreeHeap() also counts the memory of the ESP32 that malloc() cannot use, about 35 kB
+void OTA::logMemory(const char* moment)
+{
+  const uint32_t usable = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  LOG_INFO(PSTR("Memory %s: free %u, largest block %u, minimum free stack %u"), moment,
+           heap_caps_get_free_size(usable), heap_caps_get_largest_free_block(usable), uxTaskGetStackHighWaterMark(NULL));
+}
+
 void OTA::update()
 {
+  logMemory("before the update");
 #ifdef SECURE_OTA
   WiFiClientSecure client;
+  client.setHandshakeTimeout(OTA_HANDSHAKE_TIMEOUT);
 #if TEST_API==1
   client.setInsecure(); // same reason as in MQTT_credentials.cpp
 #else
@@ -62,6 +76,13 @@ void OTA::update()
   char url[255];
   sprintf_P(url, PSTR("%s?user=%s&name=%s&mac=%s&version=%d&rescue=%s"), OTA_URL, c.getMqttUser(), c.getThingName(), clientId, status.version, (c.isFailSafeActive()?"true":"false"));
 
+  // Only when there is a firmware to download: its buffers do not fit next to the MQTT connection
+  httpUpdate.onStart([]() {
+    logMemory("with the MQTT connection");
+    MQTT_Client::getInstance().releaseConnection();
+    logMemory("without the MQTT connection");
+  });
+
   LOG_DEBUG(PSTR("Checking for firmware Updates...  "));
   t_httpUpdate_return ret = httpUpdate.update(client, url, status.git_version);
 
@@ -79,11 +100,19 @@ void OTA::update()
       LOG_INFO(PSTR("Update ok but ESP has not restarted!!! (This should never be printed)"));
       break;
   }
+  logMemory("after the update");
 }
 
 unsigned static long lastUpdateTime = 0;
 void OTA::loop()
 {
+  // Here and not in MQTT_Client::loop(), whose stack frame takes almost 2 kB
+  if (updateRequested.exchange(false))
+  {
+    update();
+    updateRequested = false; // the command may have arrived again meanwhile
+  }
+
   if (millis() < MIN_TIME_BEFORE_UPDATE)
     return;
 

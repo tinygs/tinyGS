@@ -74,6 +74,8 @@ public:
   void sendAdvParameters();
   void sendWeblogin();
   void scheduleRestart() { scheduledRestart = true; }
+  // Disconnects and frees about 40 kB. loop() connects again after the random delay. Only from the main loop.
+  void releaseConnection();
 
   bool isConnected() const { return _mqttConnected; }
 
