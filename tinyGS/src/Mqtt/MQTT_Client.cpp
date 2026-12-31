@@ -863,6 +863,18 @@ void MQTT_Client::manageMQTTData(char* topic, uint8_t* payload, unsigned int len
       return;
     }
 
+    // Before taking the radio: a wrong TLE must not leave it locked
+    const char* base64Tle = doc["tle"].as<const char*>();
+    const bool freqComp = base64Tle != nullptr;
+    if (!base64Tle)
+      base64Tle = doc["tlx"].as<const char*>();
+    uint8_t tle[sizeof(ModemInfo::tle)];
+    size_t tleLen = 0;
+    if (base64Tle && mbedtls_base64_decode(tle, sizeof(tle), &tleLen, (const unsigned char*)base64Tle, strlen(base64Tle)) != 0) {
+      LOG_CONSOLE_ASYNC(PSTR("ERROR: Invalid TLE. Ignoring."));
+      return;
+    }
+
     if (xSemaphoreTake(radioConfigMutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
       LOG_CONSOLE_ASYNC(PSTR("ERROR: Could not acquire radio config mutex"));
       return;
@@ -934,33 +946,11 @@ void MQTT_Client::manageMQTTData(char* topic, uint8_t* payload, unsigned int len
     }
 
     // sat tle
-    if ((doc.containsKey("tle") && doc["tle"].is<const char*>()) || (doc.containsKey("tlx") && doc["tlx"].is<const char*>())) {
-
-      const char* base64Tle = nullptr;
-
+    if (base64Tle) {
       status.tle.freqDoppler = 0;
-      if (doc.containsKey("tle")) {
-        base64Tle = doc["tle"].as<const char*>();
-        status.tle.freqComp = true;
-      } else {
-        base64Tle = doc["tlx"].as<const char*>();
-        status.tle.freqComp = false;
-      }
-
-      size_t inputLen = strlen(base64Tle);
-      size_t outputLen = 0;
-      size_t maxTleSize = 64;
-      size_t maxDecodedLength = (inputLen * 3 + 3) / 4;
-
-      if (maxDecodedLength > maxTleSize) {
-        return;
-      }
-
-      int ret = mbedtls_base64_decode(m.tle, maxTleSize, &outputLen, (const unsigned char*)base64Tle, inputLen);
-
-      if (ret == 0) {
-        radio.tle();
-      }
+      status.tle.freqComp = freqComp;
+      memcpy(m.tle, tle, tleLen);
+      radio.tle();
     } else {
       m.tle[0] = 0;
       status.tle.freqDoppler = 0;
