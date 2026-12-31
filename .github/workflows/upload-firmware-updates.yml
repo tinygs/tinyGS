@@ -1,19 +1,14 @@
 name: Upload Firmware Updates
 
-# Builds the OTA binaries from any branch and commit and copies them to the
+# Builds the OTA binaries from a version tag and copies them to the
 # firmware-updates directory of the chosen server. Setup: doc/upload-firmware-updates.md
 
 on:
   workflow_dispatch:
     inputs:
-      branch:
-        description: 'Branch to build'
+      tag:
+        description: 'Version tag to build, for example 2701011'
         required: true
-        default: 'beta'
-      commit:
-        description: 'Commit of that branch, short or full (empty = latest)'
-        required: false
-        default: ''
       environment:
         description: 'Server to upload to, and API the firmware connects to'
         type: choice
@@ -40,35 +35,33 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.commit.outputs.version }}
     steps:
-      - name: Checkout branch
+      - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: refs/heads/${{ inputs.branch }}
-          fetch-depth: 0
+          fetch-depth: 0 # all the tags
           persist-credentials: false
-      - name: Resolve commit and firmware version
+      - name: Resolve tag and firmware version
         id: commit
         env:
-          BRANCH: ${{ inputs.branch }}
-          COMMIT: ${{ inputs.commit }}
+          TAG: ${{ inputs.tag }}
           TARGET: ${{ inputs.environment }}
         run: |
-          if ! SHA=$(git rev-parse --verify --quiet --end-of-options "${COMMIT:-HEAD}^{commit}"); then
-            echo "::error::Commit '$COMMIT' not found"
+          if [[ ! "$TAG" =~ ^[0-9]+$ ]]; then
+            echo "::error::The tag must be a version number, like 2701011"
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$SHA" HEAD; then
-            echo "::error::Commit $SHA is not in branch '$BRANCH'"
+          if ! SHA=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}"); then
+            echo "::error::Tag '$TAG' not found in $GITHUB_REPOSITORY"
             exit 1
           fi
           VERSION=$(git show "$SHA:tinyGS/src/Status.h" | sed -nE 's/^[[:space:]]*const uint32_t version = ([0-9]+);.*/\1/p')
-          if [[ ! "$VERSION" =~ ^[0-9]+$ ]]; then
-            echo "::error::Could not read the firmware version from tinyGS/src/Status.h"
+          if [[ "$VERSION" != "$TAG" ]]; then
+            echo "::error::Tag '$TAG' has firmware version '$VERSION' in tinyGS/src/Status.h"
             exit 1
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Firmware **$VERSION** ($TARGET) from \`$BRANCH\` at \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Firmware **$VERSION** ($TARGET) at \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: resolve

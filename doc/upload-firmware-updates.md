@@ -1,7 +1,7 @@
 # Upload Firmware Updates workflow
 
 `.github/workflows/upload-firmware-updates.yml` builds the ESP32, ESP32-S3 and
-ESP32-C3 OTA binaries from the chosen branch and commit and copies them over
+ESP32-C3 OTA binaries from the chosen version tag and copies them over
 Tailscale and SSH to the `firmware-updates` directory of the chosen server.
 
 It only copies files. Which station gets which file is still decided by the server.
@@ -12,8 +12,8 @@ It only copies files. Which station gets which file is still decided by the serv
 | `test`                 | `test-tinygs` | With `TEST_API=1` (test API) |
 
 The files are `firmware_<version>.bin` (ESP32), `firmware_s3_<version>.bin` and
-`firmware_c3_<version>.bin`. `<version>` comes from `tinyGS/src/Status.h` at the
-chosen commit. If any of them is already on the server nothing is copied, unless
+`firmware_c3_<version>.bin`. `<version>` is the tag, which must
+be the same number as in `tinyGS/src/Status.h`; otherwise nothing is built. If any of them is already on the server nothing is copied, unless
 `overwrite` is enabled.
 
 ## Setup
@@ -65,6 +65,13 @@ logs and those of a public repository can be read by anyone.
 GitHub only offers the workflow once the file is in the default branch of the
 repository. The built commit does not need to contain it.
 
+Push the tag to the repository that runs the workflow, and then run it:
+
 ```bash
-gh workflow run upload-firmware-updates.yml -f branch=beta -f commit=6c8c8ac -f environment=production
+git tag -a 2701011 -m 2701011
+git push private 2701011
+gh workflow run upload-firmware-updates.yml -R tinygs/tinygs-firmware-private -f tag=2701011 -f environment=production
 ```
+
+On the web, choose the tag in the `tag` field. "Use workflow from" is only the branch
+the workflow file is read from.
