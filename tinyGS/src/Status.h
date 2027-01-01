@@ -99,7 +99,7 @@ struct Tle {
 
  
 struct Status {
-  const uint32_t version = 2612292;  // version: year month day release
+  const uint32_t version = 2612302;  // version: year month day release
   const char* git_version = GIT_VERSION;
   bool mqtt_connected = false;
   bool radio_ready = false;

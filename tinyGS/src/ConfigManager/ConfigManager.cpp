@@ -18,6 +18,7 @@
 */
 
 #include "./ConfigManager.h"
+#include "../Identity/MqttPassword.h"
 #include "../Mqtt/MQTT_Client.h"
 #include "../Logger/Logger.h"
 #include "../Radio/Radio.h"
@@ -665,6 +666,7 @@ void ConfigManager::resetAllConfig()
   modemStartup[0] = '\0';
   advancedConfig[0] = '\0';
 
+  MqttPassword::getInstance().erase();
   saveConfig();
 }
 
@@ -773,7 +775,7 @@ void ConfigManager::boardDetection()
 
 void ConfigManager::printConfig()
 {
-  Log::debug(PSTR("MQTT Port: %u\nMQTT Server: %s\nMQTT Pass: %s\nLatitude: %f\nLongitude: %f"), getMqttPort(), getMqttServer(), getMqttPass(), getLatitude(), getLongitude());
+  Log::debug(PSTR("MQTT Port: %u\nMQTT Server: %s\nLatitude: %f\nLongitude: %f"), getMqttPort(), getMqttServer(), getLatitude(), getLongitude());
   Log::debug(PSTR("tz: %s\nOLED Bright: %u\nTX %s"), getTZ(),  getOledBright(), getAllowTx() ? "Enable" : "Disable");
   if (getBoardTemplate()[0] != '\0') 
     Log::debug(PSTR("board_template: %s"),getBoardTemplate());
