@@ -38,8 +38,6 @@ The first time you flash your board you can use the [web installer](https://inst
 
 You can also download the latest [release](https://github.com/G4lile0/tinyGS/releases) and flash it with PlatformIO. If you dont know PlatformIO here you have our [PlatformIO guide](https://github.com/G4lile0/tinyGS/wiki/Platformio).
 
-The ESP32-S3 boards need PlatformIO Core 6.2.0 or later to build. You can check yours with `pio --version` and update it with `pio upgrade`.
-
 Later you can update your Ground Station via [local web OTA or auto update method](https://github.com/G4lile0/tinyGS/wiki/OTA-Update).
 
 You can also use Arduino IDE, but is a longer and hard path, because you need to install all dependencies. [Arduino guide](https://github.com/G4lile0/tinyGS/wiki/Arduino-IDE)
@@ -134,10 +132,9 @@ This project relies on several third party libraries:
 - RadioLib
 - ArduinoJson
 - ESP8266\_SSD1306
-- IoTWebConf2
-- PubSubClient
-- ESPNTPClient
-- FailSafeMode
+- EthWiFiManager
+- Improv
+- AioP13
 
 You might also want to check out the other parts of this project:
  * The web application: https://github.com/4m1g0/tinyGS-webapp
