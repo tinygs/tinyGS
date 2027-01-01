@@ -1,5 +1,9 @@
 name: Deploy to Web Installer
 
+# - When a release is published, adds it to the installer as the default version
+# - On demand, does the same with an existing release or, with "beta", builds a version
+#   tag and adds it to the "Beta" group, at the end of the menu. It needs no release
+
 on:
   workflow_run:
     workflows: ["Build Firmware"]
@@ -7,20 +11,65 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to deploy (e.g. v1.2.3)'
+        description: 'Tag to deploy, for example 2701011'
         required: true
+      beta:
+        description: 'Beta: build the tag and add it at the end of the menu, not as the default'
+        type: boolean
+        default: false
       dry_run:
         description: 'Dry run — build manifest and print changes without pushing'
         type: boolean
         default: true
 
 jobs:
+  check-beta:
+    if: github.event_name == 'workflow_dispatch' && inputs.beta
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # all the tags
+          persist-credentials: false
+      - name: Check tag and firmware version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^[0-9]+$ ]]; then
+            echo "::error::The tag must be a version number, like 2701011"
+            exit 1
+          fi
+          if ! SHA=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}"); then
+            echo "::error::Tag '$TAG' not found in $GITHUB_REPOSITORY"
+            exit 1
+          fi
+          VERSION=$(git show "$SHA:tinyGS/src/Status.h" | sed -nE 's/^[[:space:]]*const uint32_t version = ([0-9]+);.*/\1/p')
+          if [[ "$VERSION" != "$TAG" ]]; then
+            echo "::error::Tag '$TAG' has firmware version '$VERSION' in tinyGS/src/Status.h"
+            exit 1
+          fi
+
+  build-beta:
+    needs: check-beta
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-platformio.yml
+    with:
+      ref: refs/tags/${{ inputs.tag }}
+
   deploy:
-    # Only run when the build succeeded AND it was triggered by a release
+    needs: build-beta
+    # A beta needs its build. Otherwise, only run when requested by hand, or when
+    # the build succeeded AND it was triggered by a release
     if: >
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'release')
+      !cancelled() &&
+      (needs.build-beta.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && !inputs.beta) ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'release'))
 
     runs-on: ubuntu-latest
 
@@ -40,7 +89,16 @@ jobs:
           echo "DIR=release_${DIR}" >> $GITHUB_OUTPUT
           echo "DRY_RUN=${{ inputs.dry_run || 'false' }}" >> $GITHUB_OUTPUT
 
+      - name: Download beta binaries
+        if: inputs.beta
+        uses: actions/download-artifact@v8
+        with:
+          pattern: firmware-*
+          path: bin_staging
+          merge-multiple: true
+
       - name: Download release assets
+        if: ${{ !inputs.beta }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -115,6 +173,10 @@ jobs:
             fi
           done
           BUILDS+="]"
+          if [[ "$FIRST" == "true" ]]; then
+            echo "::error::No binaries found for ${TAG}"
+            exit 1
+          fi
 
           cat > "web_bin/${DIR}/manifest.json" <<EOF
           {
@@ -141,25 +203,55 @@ jobs:
           mkdir -p "web_installer_repo/bin/${DIR}"
           cp -r "web_bin/${DIR}/." "web_installer_repo/bin/${DIR}/"
 
-      - name: Update index.html with new release option
+      - name: Update index.html with the new option
+        env:
+          TAG: ${{ steps.tag.outputs.TAG }}
+          DIR: ${{ steps.tag.outputs.DIR }}
+          BETA: ${{ inputs.beta || 'false' }}
         run: |
-          TAG="${{ steps.tag.outputs.TAG }}"
-          DIR="${{ steps.tag.outputs.DIR }}"
-          INDEX="web_installer_repo/index.html"
+          python3 - <<'EOF'
+          import os, re
 
-          # Insert new <option> after the <optgroup label="Release"> line
-          # Uses the same format as existing entries
-          NEW_OPTION="      <option data-manifest=\"/bin/${DIR}/manifest.json\"\n        data-ethernet=\"/bin/${DIR}/manifest.json\"\n        value=\"${TAG}\" selected>${TAG}</option>"
+          INDEX = "web_installer_repo/index.html"
+          tag, folder, beta = os.environ["TAG"], os.environ["DIR"], os.environ["BETA"] == "true"
+          RELEASE, BETAS = '<optgroup label="Release">', '<optgroup label="Beta">'
 
-          # Only insert if not already present
-          if ! grep -q "${DIR}" "$INDEX"; then
-            # Remove any existing 'selected' attribute from other options first
-            sed -i 's/ selected / /g; s/ selected>/>/g; s/ selected$//g' "$INDEX"
-            sed -i "s|<optgroup label=\"Release\">|<optgroup label=\"Release\">\n${NEW_OPTION}|" "$INDEX"
-            echo "Inserted option for ${TAG} into index.html"
-          else
-            echo "Option for ${TAG} already present in index.html"
-          fi
+          def option(attributes, text):
+              manifest = f"/bin/{folder}/manifest.json"
+              return (f'      <option data-manifest="{manifest}"\n'
+                      f'        data-ethernet="{manifest}"\n'
+                      f'        value="{tag}"{attributes}>{text}</option>')
+
+          with open(INDEX, newline="") as f:
+              html = f.read()
+          original = html
+
+          # A beta that is now released leaves the "Beta" group, and the group goes with the last one
+          group = re.search(rf"\n *{BETAS}.*?</optgroup>", html, re.S)
+          if group and not beta:
+              rest = re.sub(rf'\n *<option data-manifest="/bin/{re.escape(folder)}/.*?</option>', "", group[0], flags=re.S)
+              html = html.replace(group[0], rest if "<option" in rest else "")
+
+          if beta and f"/bin/{folder}/" in html.replace(group[0] if group else "", ""):
+              raise SystemExit(f"::error::{tag} is already in the installer as a release")
+          if f"/bin/{folder}/" in html:
+              print(f"Option for {tag} already present in index.html")
+          elif beta:
+              if BETAS not in html:
+                  assert html.count("</select>") == 1, "the version menu was not found"
+                  html = re.sub(r"( *)</select>", rf"    {BETAS}\n    </optgroup>\n\1</select>", html)
+              html = html.replace(BETAS, BETAS + "\n" + option("", f"{tag} beta"))
+              print(f"Inserted beta option for {tag} into index.html")
+          else:
+              assert html.count(RELEASE) == 1, "the version menu was not found"
+              html = re.sub(r" selected(?=[ >]|$)", "", html, flags=re.M)
+              html = html.replace(RELEASE, RELEASE + "\n" + option(" selected", tag))
+              print(f"Inserted option for {tag} into index.html")
+
+          if html != original:
+              with open(INDEX, "w", newline="") as f:
+                  f.write(html)
+          EOF
 
       - name: Commit and push to web installer
         run: |
@@ -182,12 +274,20 @@ jobs:
           GH_TOKEN: ${{ secrets.WEB_INSTALLER_TOKEN }}
         run: |
           TAG="${{ steps.tag.outputs.TAG }}"
+          OPTS=()
+          if [[ "${{ inputs.beta }}" == "true" ]]; then
+            # The installer is deployed when a release is created there, so each beta run
+            # needs a new one. The plain tag stays free for the final release
+            TAG="${TAG}-beta.${GITHUB_RUN_NUMBER}"
+            OPTS=(--prerelease)
+          fi
           if [[ "${{ steps.tag.outputs.DRY_RUN }}" == "true" ]]; then
             echo "DRY RUN: skipping release creation for ${TAG} in tinygs/tinygs_web_installer"
           else
             gh release create "$TAG" \
               --repo "${{ secrets.WEB_INSTALLER_REPO }}" \
               --title "${TAG}" \
-              --notes "Automated firmware release ${TAG} from [tinyGS](https://github.com/${{ github.repository }}/releases/tag/${TAG})." \
+              --notes "Automated firmware release ${TAG} from [tinyGS](https://github.com/${{ github.repository }}/tree/${{ steps.tag.outputs.TAG }})." \
+              "${OPTS[@]}" \
               || echo "Release ${TAG} already exists in web installer, skipping"
           fi
