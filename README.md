@@ -38,6 +38,8 @@ The first time you flash your board you can use the [web installer](https://inst
 
 You can also download the latest [release](https://github.com/G4lile0/tinyGS/releases) and flash it with PlatformIO. If you dont know PlatformIO here you have our [PlatformIO guide](https://github.com/G4lile0/tinyGS/wiki/Platformio).
 
+The ESP32-S3 boards need PlatformIO Core 6.2.0 or later to build. You can check yours with `pio --version` and update it with `pio upgrade`.
+
 Later you can update your Ground Station via [local web OTA or auto update method](https://github.com/G4lile0/tinyGS/wiki/OTA-Update).
 
 You can also use Arduino IDE, but is a longer and hard path, because you need to install all dependencies. [Arduino guide](https://github.com/G4lile0/tinyGS/wiki/Arduino-IDE)
@@ -122,6 +124,8 @@ You can contribute to TinyGS by
 # Documentation
 
 Check our [wiki](https://github.com/G4lile0/tinyGS/wiki)!
+
+The MQTT commands and the station identity are described in [doc/mqtt-commands.md](doc/mqtt-commands.md). Each station creates its own key the first time it connects and uses it to sign its messages. It also lets the server change the MQTT password without any action from the owner. Updating the firmware or erasing the configuration keeps the key, but erasing the whole flash removes it; the station then creates a new one.
 
 # Project dependencies
 
