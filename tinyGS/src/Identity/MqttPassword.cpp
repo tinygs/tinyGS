@@ -24,7 +24,7 @@
 #include <mbedtls/platform_util.h>
 #include <time.h>
 #include "StationIdentity.h"
-#include "../ConfigManager/ConfigManager.h"
+#include "../Network/ConfigStore.h"
 #include "../Logger/Logger.h"
 
 static_assert(PasswordStore::TEXT_SIZE == MQTT_PASS_LENGTH && PasswordStore::TEXT_SIZE == MQTT_USER_LENGTH,
@@ -43,16 +43,14 @@ static const unsigned long RECOVERY_SPREAD = 45 * 1000;     // many stations may
 static const uint32_t TASK_STACK = 8192;
 static const uint32_t VALID_TIME = 1700000000;              // before this, the clock is not set
 
-const char *MqttPassword::user() { return ConfigManager::getInstance().getMqttUser(); }
-const char *MqttPassword::activePassword() { return ConfigManager::getInstance().getMqttPass(); }
+const char *MqttPassword::user() { return ConfigStore::getInstance().getMqttUser(); }
+const char *MqttPassword::activePassword() { return ConfigStore::getInstance().getMqttPass(); }
 
 bool MqttPassword::saveActivePassword(const char *password)
 {
-  ConfigManager &configManager = ConfigManager::getInstance();
-  iotwebconf2::Parameter *parameter = configManager.getMqttPassParameter();
-  strlcpy(parameter->valueBuffer, password, parameter->getLength());
-  configManager.saveConfig();
-  return true;
+  ConfigStore &configStore = ConfigStore::getInstance();
+  configStore.setMqttPass(password); // it also saves the configuration
+  return !strcmp(configStore.getMqttPass(), password);
 }
 
 bool MqttPassword::load(PasswordStore::Record &record)

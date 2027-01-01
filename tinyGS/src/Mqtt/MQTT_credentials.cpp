@@ -34,7 +34,7 @@ String MQTTCredentials::fetchCredentials () {
     time_t now = millis ();
     if (now > httpLastChecked + CHECKEVERY) {
         httpLastChecked = now;
-        Log::console("Trying to get MQTT credentials with code %s", otpCode);
+        LOG_CONSOLE("Trying to get MQTT credentials with code %s", otpCode);
 
         HTTPClient http;
         http.setTimeout (3000);

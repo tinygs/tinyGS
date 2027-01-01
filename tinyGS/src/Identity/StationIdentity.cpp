@@ -25,7 +25,7 @@
 #include <esp_random.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/platform_util.h>
-#include "../ConfigManager/ConfigManager.h"
+#include "../Network/ConfigStore.h"
 #include "../Logger/Logger.h"
 #include "../certs.h"
 
@@ -139,8 +139,8 @@ bool StationIdentity::loadKey()
 // The server keeps the key in the station of the user: with another one, it has to be registered again
 String StationIdentity::owner()
 {
-  ConfigManager &configManager = ConfigManager::getInstance();
-  return String(configManager.getMqttUser()) + "/" + configManager.getThingName();
+  ConfigStore &configStore = ConfigStore::getInstance();
+  return String(configStore.getMqttUser()) + "/" + configStore.getThingName();
 }
 
 bool StationIdentity::sign(String &json, const char *topic)
@@ -221,7 +221,7 @@ bool StationIdentity::loop()
 
 bool StationIdentity::buildRegistration(String &body)
 {
-  ConfigManager &configManager = ConfigManager::getInstance();
+  ConfigStore &configStore = ConfigStore::getInstance();
   uint64_t chipId = ESP.getEfuseMac();
   char mac[13];
   sprintf(mac, "%04X%08X", (uint16_t)(chipId >> 32), (uint32_t)chipId);
@@ -242,8 +242,8 @@ bool StationIdentity::buildRegistration(String &body)
 
   StaticJsonDocument<384> doc;
   doc["v"] = 1;
-  doc["user"] = configManager.getMqttUser();
-  doc["station"] = (const char *)configManager.getThingName();
+  doc["user"] = configStore.getMqttUser();
+  doc["station"] = (const char *)configStore.getThingName();
   doc["mac"] = (const char *)mac;
   doc["pub"] = (const char *)pub;
   doc["kid"] = (const char *)keyId;
@@ -256,7 +256,7 @@ bool StationIdentity::buildRegistration(String &body)
   body.remove(body.length() - 1); // closing brace
 
   char tag[StationAuth::TAG_SIZE];
-  const char *password = configManager.getMqttPass();
+  const char *password = configStore.getMqttPass();
   if (!StationAuth::tag((const uint8_t *)password, strlen(password), PROOF_CONTEXT, body.c_str(), body.length(), tag))
     return false;
   body += ",\"proof\":\"";

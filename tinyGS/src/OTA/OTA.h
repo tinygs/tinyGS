@@ -24,8 +24,10 @@
 
 #include <HTTPClient.h>
 #include <HTTPUpdate.h>
+#include <atomic>
 
 constexpr auto TIME_BETTWEN_UPDATE_CHECK = 3600000;
+constexpr auto OTA_HANDSHAKE_TIMEOUT = 30; // seconds. The main loop is stopped meanwhile
 #if TEST_API==1
 constexpr auto OTA_URL = "https://ota-test.tinygs.com/updates/tinygs.bin";
 #else
@@ -40,7 +42,14 @@ class OTA
 {
 public:
   static void loop();
+  // Blocks for seconds and needs several kB of stack: call it only from the main loop
   static void update();
+  // For the other tasks: loop() will do the update
+  static void requestUpdate() { updateRequested = true; }
+
+private:
+  static void logMemory(const char* moment);
+  static std::atomic<bool> updateRequested;
 };
 
 #endif

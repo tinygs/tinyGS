@@ -69,7 +69,7 @@ instead of `1`, so that it can be.
 
 The counters are assigned when the message is sent, not when a packet is received. The server accepts each pair
 (`bc`, `mc`) once. The biggest `welcome`
-takes 1656 bytes with its topic, hence `MQTT_MAX_PACKET_SIZE=2048`.
+takes 1656 bytes with its topic, hence the 2048-byte buffers of the MQTT client.
 
 ## Registration
 

@@ -22,25 +22,13 @@
 #define RADIOLIB_EXCLUDE_HTTP
 
 #include <RadioLib.h>
-#include "../ConfigManager/ConfigManager.h"
+#include "../Network/ConfigStore.h"
 #include "../Status.h"
 #include "../Mqtt/MQTT_Client.h"
 #include "RadioHal.hpp"
 #include "../Power/Power.h"
 
 extern Status status;
-
-enum RadioModelNum {
-  RADIO_SX1278 = 1,
-  RADIO_SX1276 = 2,
-  RADIO_SX1268 = 5,
-  RADIO_SX1262 = 6,
-  RADIO_SX1280 = 8,
-  RADIO_LR1121 = 10,
-  RADIO_LR2021 = 20
-};
-
-
 
 class Radio {
 public:
@@ -75,7 +63,7 @@ public:
 private:
   Radio();
   PhysicalLayer* lora; // TODO: Remove this
-  IRadioHal* radioHal;
+  IRadioHal* radioHal = nullptr;
   void readState(int state);
   static void setFlag();
   SPIClass spi;

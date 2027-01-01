@@ -26,10 +26,15 @@ char Log::log[MAX_LOG_SIZE] = "";
 QueueHandle_t Log::logQueue = nullptr;
 TaskHandle_t Log::logTask = nullptr;
 bool Log::asyncEnabled = false;
+SemaphoreHandle_t Log::logMutex = nullptr;
 
 void Log::initAsync()
 {
   if (asyncEnabled) return;
+
+  if (!logMutex) {
+    logMutex = xSemaphoreCreateMutex();
+  }
   
   logQueue = xQueueCreate(LOG_QUEUE_SIZE, sizeof(LogMessage));
   if (logQueue == nullptr) {
@@ -187,26 +192,20 @@ void Log::debug(const char* formatP, ...)
   AddLog(LOG_LEVEL_DEBUG, buffer);
 }
 
-// The log task and the tasks that log directly share the buffer: only one can use it at a time.
-// Created with the first message, before there is any other task.
-class LogLock
-{
-public:
-  LogLock() { if (handle()) xSemaphoreTake(handle(), portMAX_DELAY); }
-  ~LogLock() { if (handle()) xSemaphoreGive(handle()); }
-private:
-  static SemaphoreHandle_t handle()
-  {
-    static SemaphoreHandle_t mutex = xSemaphoreCreateMutex();
-    return mutex;
-  }
-};
-
 // Based on arendst/Tasmota addLog (support.ino)
 void Log::AddLog(Log::LoggingLevels level, const char* logData)
 {
   if (level > Log::logLevel)
     return;
+
+  // Acquire mutex to protect shared log[] buffer from concurrent access
+  // across cores (WiFi events on Core 0, main loop on Core 1).
+  if (logMutex) {
+    if (xSemaphoreTake(logMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+      // Timeout acquiring mutex — skip this log entry to avoid deadlock
+      return;
+    }
+  }
 
   char timeStr[10];  // "13:45:21 "
   time_t currentTime = time (NULL);
@@ -219,8 +218,6 @@ void Log::AddLog(Log::LoggingLevels level, const char* logData)
       timeStr[0] = '\0';
   }
   
-  LogLock lock;
-
   // Serial no bloqueante - verificar espacio disponible antes de escribir
   size_t timeLen = strlen(timeStr);
   size_t dataLen = strlen(logData);
@@ -243,9 +240,19 @@ void Log::AddLog(Log::LoggingLevels level, const char* logData)
 
   // Delimited, zero-terminated buffer of log lines.
   // Each entry has this format: [index][log data]['\1']
+  // Safety: ensure the buffer is always null-terminated to prevent
+  // strlen() from reading past bounds if concurrent access corrupted it.
+  log[MAX_LOG_SIZE - 1] = '\0';
+
+  int evictGuard = 0;
   while (logIdx == log[0] ||  // If log already holds the next index, remove it
           strlen(log) + strlen(logData) + 13 > MAX_LOG_SIZE)  // 13 = idx + time + '\1' + '\0'
   {
+    if (++evictGuard > 200) {
+      // Buffer is severely corrupted — reset it
+      log[0] = '\0';
+      break;
+    }
     char* it = log;
     it++;                                // Skip web_log_index
     it += strchrspn(it, '\1');           // Skip log line
@@ -259,12 +266,19 @@ void Log::AddLog(Log::LoggingLevels level, const char* logData)
   logIdx &= 0xFF;
   if (!logIdx) 
     logIdx++;       // Index 0 is not allowed as it is the end of char string*/
+
+  if (logMutex) {
+    xSemaphoreGive(logMutex);
+  }
 }
 
 bool Log::getLog(uint32_t idx, String& entry)
 {
-  LogLock lock;
+  // The buffer moves with every message: search and copy with the lock taken
+  if (logMutex && xSemaphoreTake(logMutex, pdMS_TO_TICKS(100)) != pdTRUE)
+    return false;
 
+  bool found = false;
   if (idx) {
     char* it = log;
     do {
@@ -273,12 +287,16 @@ bool Log::getLog(uint32_t idx, String& entry)
       size_t tmp = strchrspn(it, '\1');
       if (cur_idx == idx) {              // Found the requested entry
         entry = "";
-        return entry.concat(it, tmp);    // A copy: the buffer moves with the next message
+        found = entry.concat(it, tmp);
+        break;
       }
       it += tmp + 1;                     // Skip terminating '\1'
     } while (it < log + MAX_LOG_SIZE && *it != '\0');
   }
-  return false;
+
+  if (logMutex)
+    xSemaphoreGive(logMutex);
+  return found;
 }
 
 // Get span until single character in string

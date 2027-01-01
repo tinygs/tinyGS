@@ -1,4 +1,5 @@
 #include "tinygs_improv.h"
+#include "../Logger/Logger.h"
 #include <functional>
 
 using namespace std;
@@ -63,63 +64,47 @@ void TinyGSImprov::set_error (improv::Error error) {
 }
 
 std::vector<std::string> TinyGSImprov::getLocalUrl () {
+    ConnectionManager& cm = ConnectionManager::getInstance();
     // Improv onboarding (WiFi connection and backend registration) relies on
     // the default console password, which is not a secret. If the console uses
     // another one (e.g. the one the server assigns when the station is
     // registered), announce the URL without a password so it is not exposed.
-    const char* apPassword = globalConfigManager->getApPasswordParameter ()->valueBuffer;
+    const char* apPassword = globalConfigStore->getApPassword();
     String auth = "admin";
-    if (strcmp (apPassword, "12345678") == 0) {
+    if (strcmp (apPassword, DEFAULT_AP_PASSWORD) == 0) {
         auth += ":";
         auth += apPassword;
     }
     return {
       // URL where user can finish onboarding or use device
       // Recommended to use website hosted by device
-      String ("http://" + auth + "@" + WiFi.localIP ().toString () + "/").c_str ()
+      String ("http://" + auth + "@" + cm.getLocalIP().toString () + "/").c_str ()
     };
 }
 
 bool TinyGSImprov::connectWifi (std::string ssid, std::string password) {
-    uint8_t count = 0;
+    ConnectionManager& cm = ConnectionManager::getInstance();
 
-    WiFi.enableAP (false);
-    // Power the station off before applying credentials: an in-flight connection
-    // attempt makes the driver refuse the new configuration ("sta is connecting,
-    // cannot set config"), which is common right after boot.
-    // Only when the driver is already running: on a board that has not started
-    // WiFi yet (fresh config), disconnect() fails with ESP_ERR_WIFI_NOT_INIT
-    // and, with the Arduino 3.x core, the connection that follows never
-    // reports WL_CONNECTED.
-    if (WiFi.getMode () != WIFI_OFF) {
-        WiFi.disconnect (true);
+    // Use ConnectionManager to connect WiFi via EthWiFiManager
+    // Timeout = MAX_ATTEMPTS * 250ms
+    unsigned long timeoutMs = (unsigned long)MAX_ATTEMPTS_WIFI_CONNECTION * 250;
+    if (!cm.connectWiFi(ssid.c_str(), password.c_str(), timeoutMs)) {
+        Serial.println("Failed to connect to wifi...");
+        return false;
     }
-    WiFi.mode (WIFI_STA);
-    WiFi.begin (ssid.c_str (), password.c_str ());
 
-    while (WiFi.status () != WL_CONNECTED) {
-        //blink_led (500, 1);
-        delay (250);
-
-        if (count > MAX_ATTEMPTS_WIFI_CONNECTION) {
-            Serial.printf("Wifi status: %d\n", WiFi.status ());
-            Serial.println("Failed to connect to wifi...");
-            WiFi.disconnect ();
-            return false;
-        }
-        count++;
-    }
     set_state (improv::STATE_PROVISIONED);
 
     // The console password must be set BEFORE announcing the URL over Improv:
     // getLocalUrl only includes it when it is the default one.
-    char* apPassword = globalConfigManager->getApPasswordParameter ()->valueBuffer;
-    int apPasswordLength = globalConfigManager->getApPasswordParameter ()->getLength ();
-    if (strncmp (apPassword, "", apPasswordLength) == 0) {
-        strncpy (apPassword, "12345678", apPasswordLength);
+    char* apPassword = globalConfigStore->apPasswordBuffer();
+    size_t apPasswordLength = globalConfigStore->apPasswordLen();
+    if (apPassword[0] == '\0') {
+        strncpy (apPassword, DEFAULT_AP_PASSWORD, apPasswordLength - 1);
+        apPassword[apPasswordLength - 1] = '\0';
         Serial.println("AP password was empty");
     }
-    if (strcmp (apPassword, "12345678") == 0) {
+    if (strcmp (apPassword, DEFAULT_AP_PASSWORD) == 0) {
         Serial.printf ("AP password: %s\n", apPassword);
     } else {
         Serial.println ("AP password: <hidden>");
@@ -128,32 +113,29 @@ bool TinyGSImprov::connectWifi (std::string ssid, std::string password) {
     std::vector<uint8_t> data = improv::build_rpc_response (improv::WIFI_SETTINGS, getLocalUrl (), false);
     send_response (data);
 
-    strncpy (globalConfigManager->getWifiSsidParameter ()->valueBuffer, ssid.c_str (), globalConfigManager->getWifiSsidParameter ()->getLength ());
-    strncpy (globalConfigManager->getWifiPasswordParameter ()->valueBuffer, password.c_str (), globalConfigManager->getWifiPasswordParameter ()->getLength ());
-    char* stationName = globalConfigManager->getThingNameParameter ()->valueBuffer;
-    int stationNameLength = globalConfigManager->getThingNameParameter ()->getLength ();
+    strncpy (globalConfigStore->wifiSSIDBuffer(), ssid.c_str (), globalConfigStore->wifiSSIDLen());
+    strncpy (globalConfigStore->wifiPassBuffer(), password.c_str (), globalConfigStore->wifiPassLen());
+    char* stationName = globalConfigStore->stationNameBuffer();
+    int stationNameLength = globalConfigStore->stationNameLen();
     Serial.printf("Station name: %s\n", stationName);
     if (strncmp (stationName, "", stationNameLength) == 0) {
         strncpy (stationName, "TinyGS_Improv", stationNameLength);
         Serial.println("Station name was empty");
     }
-    globalConfigManager->saveConfig ();
+    globalConfigStore->save();
     delay (100);
     ESP.restart ();
-    //globalConfigManager->changeState (IOTWEBCONF_STATE_ONLINE);
-    // if (onConnectedCb != NULL) {
-    //     onConnectedCb ();
-    // }
 
     return true;
 }
 
 void TinyGSImprov::getAvailableWifiNetworks () {
-    int networkNum = WiFi.scanNetworks ();
+    ConnectionManager& cm = ConnectionManager::getInstance();
+    int networkNum = cm.scanNetworks ();
 
     for (int id = 0; id < networkNum; ++id) {
         std::vector<uint8_t> data = improv::build_rpc_response (
-            improv::GET_WIFI_NETWORKS, { WiFi.SSID (id), String (WiFi.RSSI (id)), (WiFi.encryptionType (id) == WIFI_AUTH_OPEN ? "NO" : "YES") }, false);
+            improv::GET_WIFI_NETWORKS, { cm.scannedSSID (id), String (cm.scannedRSSI (id)), (cm.scannedEncryptionType (id) == WIFI_AUTH_OPEN ? "NO" : "YES") }, false);
         send_response (data);
         delay (1);
     }
@@ -161,14 +143,20 @@ void TinyGSImprov::getAvailableWifiNetworks () {
     std::vector<uint8_t> data =
         improv::build_rpc_response (improv::GET_WIFI_NETWORKS, std::vector<std::string>{}, false);
     send_response (data);
-    WiFi.scanDelete ();
+    cm.scanDelete ();
 }
 
 bool TinyGSImprov::onCommandCallback (improv::ImprovCommand cmd) {
     switch (cmd.command) {
     case improv::Command::GET_CURRENT_STATE:
     {
-        if ((WiFi.status () == WL_CONNECTED)) {
+        ConnectionManager& cm = ConnectionManager::getInstance();
+        bool hasWifi    = (globalConfigStore->getWifiSSID() != nullptr &&
+                           strlen(globalConfigStore->getWifiSSID()) > 0);
+        bool onEth      = (cm.getActiveInterface() == ActiveInterface::ETHERNET);
+        bool networkUp  = cm.isConnected();
+
+        if (networkUp && (hasWifi || onEth)) {
             set_state (improv::State::STATE_PROVISIONED);
             std::vector<uint8_t> data = improv::build_rpc_response (improv::GET_CURRENT_STATE, getLocalUrl (), false);
             send_response (data);
@@ -235,7 +223,9 @@ bool TinyGSImprov::onCommandCallback (improv::ImprovCommand cmd) {
     return true;
 }
 
-void TinyGSImprov::onErrorCallback (improv::Error err) {}
+void TinyGSImprov::onErrorCallback (improv::Error err) {
+    Log::console(PSTR("[Improv] Error 0x%02X"), (uint8_t)err);
+}
 
 void TinyGSImprov::expirePartialFrame () {
     if (improvBufferPosition > 0 &&

@@ -33,6 +33,7 @@ public:
   virtual int16_t explicitHeader() = 0;
   virtual int16_t implicitHeader(size_t len) = 0;
   virtual int16_t setRxBoostedGainMode(bool enable) = 0;
+  virtual int16_t setGain(uint8_t gain) = 0;
 };
 
 
@@ -41,7 +42,14 @@ class RadioHal : public IRadioHal {
 public:
   RadioHal(Module* mod)
   {
+    _mod = mod;
     radio = new T(mod);
+  }
+
+  ~RadioHal()
+  {
+    delete radio;
+    delete _mod;
   }
 
   int16_t begin(float freq, float bw, uint8_t sf, uint8_t cr, uint8_t syncWord, int8_t power, uint16_t preambleLength, uint8_t gain, float tcxoVoltage);
@@ -123,9 +131,11 @@ public:
 
   int16_t setWhitening(bool enabled, uint16_t initial);
   int16_t setRxBoostedGainMode(bool enable);
+  int16_t setGain(uint8_t gain);
 
 private:
-  T* radio;
+  T* radio = nullptr;
+  Module* _mod = nullptr;
 };
 
 

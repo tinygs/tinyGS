@@ -99,7 +99,7 @@ struct Tle {
 
  
 struct Status {
-  const uint32_t version = 2612302;  // version: year month day release
+  const uint32_t version = 2701011;  // version: year month day release
   const char* git_version = GIT_VERSION;
   bool mqtt_connected = false;
   bool radio_ready = false;
@@ -112,6 +112,8 @@ struct Status {
   TextFrame remoteTextFrame[4][15];
  // float time_offset = 0;
   Tle tle;
+  uint8_t activeInterface = 0; // 0=NONE, 1=WIFI, 2=ETHERNET
+  char localIP[16] = "";
  };
- 
+
 #endif

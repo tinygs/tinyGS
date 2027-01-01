@@ -7,7 +7,6 @@ __pycache__/
 tests/hil/reports/
 scripts/
 tinyGS/tinyGS.ino.cpp
-tinyGS/idf_component.yml
 .aider*
 .env
 .vscode/*
@@ -20,3 +19,4 @@ context_portal
 .claude/*
 .state/
 **/build
+

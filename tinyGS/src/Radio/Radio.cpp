@@ -30,7 +30,7 @@
 #include "../BitCode/BitCode.h"
 #include "../BitCode/ax100_mode5.h"
 
-#define CHECK_ERROR(errCode) if (errCode != RADIOLIB_ERR_NONE) { Log::console(PSTR("Radio failed, code %d\n Check that the configuration is valid for your board"), errCode);status.radio_error=errCode; return errCode; }
+#define CHECK_ERROR(errCode) if (errCode != RADIOLIB_ERR_NONE) { LOG_CONSOLE(PSTR("Radio failed, code %d\n Check that the configuration is valid for your board"), errCode);status.radio_error=errCode; return errCode; }
 
 bool received = false;
 bool eInterrupt = true;
@@ -41,8 +41,8 @@ bool allow_decode=true;
 Radio::Radio()
 #if CONFIG_IDF_TARGET_ESP32S3
   : spi(HSPI)
-#elif CONFIG_IDF_TARGET_ESP32C3
-  : spi(SPI)  
+#elif CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C6
+  : spi(SPI)
 #else
   : spi(VSPI)
 #endif
@@ -79,14 +79,59 @@ uint32_t crc32c(const uint8_t *data, size_t len) {
 
 void Radio::init()
 {
-  Power& power = Power::getInstance();
-  power.checkAXP();                                       // check and setup AXP192 and AXP2101 power controller
-  Log::console(PSTR("[SX12xx] Initializing ... "));
+  // NOTE: power.checkAXP() is now called from the main task in tinyGS.ino
+  // to avoid corrupting Wire I2C state (checkAXP uses I2C and calls Wire.end).
+  LOG_CONSOLE(PSTR("[SX12xx] Initializing ... "));
   board_t board;
-  if (!ConfigManager::getInstance().getBoardConfig(board))
+  if (!ConfigStore::getInstance().getBoardConfig(board))
     return;
 
+  // Bootloop test: abort() here to verify the NVS boot counter and failsafe.
+  // Activate via Advanced Config: {"testCrash":1}  — remove it to recover.
+  if (ConfigStore::getInstance().getTestCrash()) {
+    LOG_CONSOLE(PSTR("[SX12xx] testCrash active — calling abort() for bootloop test!"));
+    abort();
+  }
+
+  if (board.L_radio == 0) {
+    LOG_CONSOLE(PSTR("[SX12xx] Radio disabled (radio=0). Skipping init."));
+    return;
+  }
+
+  // Override SPI bus only when the board template requests a non-default bus.
+  // Defaults (from constructor):
+  //   ESP32-S3  → spi(HSPI) = bus 1 = SPI3 hardware
+  //   ESP32-C3  → spi(SPI)  = bus 0 = SPI2 hardware
+  //   ESP32 classic → spi(VSPI) = bus 3 = SPI3 hardware
+  // L_SPI in board_t also uses these Arduino bus number macros.
+  // On S3 FSPI=0, HSPI=1; on classic ESP32 HSPI=2, VSPI=3.
+#if CONFIG_IDF_TARGET_ESP32S3
+  // On S3: FSPI=0, HSPI=1.  Only bus 0 and 1 exist; any other value
+  // (e.g. 2) would create an invalid SPIClass whose mutex is never
+  // initialised, causing an xQueueSemaphoreTake assert on first use.
+  // Switch away from the default HSPI only when FSPI (0) is explicitly set.
+  if (board.L_SPI == FSPI) {
+    spi.end();
+    spi = SPIClass(FSPI);
+  }
+  // Any other value (including invalid 2) → keep default HSPI.
+#elif !defined(CONFIG_IDF_TARGET_ESP32C3)
+  if (board.L_SPI == HSPI) {   // HSPI=2 requested on classic ESP32 → switch
+    spi.end();
+    spi = SPIClass(HSPI);
+  }
+#endif
+
   spi.begin(board.L_SCK, board.L_MISO, board.L_MOSI, board.L_NSS);
+
+  // Free the previous radio instance before creating a new one.
+  // Without this, every call to begin() (satellite switch) leaks the
+  // RadioHal<T> object and its associated Module, exhausting the heap.
+  if (radioHal) {
+    radioHal->sleep();
+    delete radioHal;
+    radioHal = nullptr;
+  }
 
  switch (board.L_radio) {
     case RADIO_SX1278:
@@ -95,8 +140,8 @@ void Radio::init()
       break;
     case RADIO_SX1276:
       #if CONFIG_IDF_TARGET_ESP32                                    // Heltec Lora 32 V3 patch to enable TCXO
-        if (ConfigManager::getInstance().getBoard()== LILYGO_T3_V1_6_1_HF_TCXO ) { 
-          Log::console(PSTR("[SX1276] Enable TCXO 33... "));
+        if (ConfigStore::getInstance().getBoard()== LILYGO_T3_V1_6_1_HF_TCXO ) { 
+          LOG_CONSOLE(PSTR("[SX1276] Enable TCXO 33... "));
           pinMode (33, OUTPUT); 
           digitalWrite(33, HIGH);
           delay(50);
@@ -131,13 +176,12 @@ void Radio::init()
       moduleNameString="default SX1268";
   }
 
-  
-  begin();
+  LOG_CONSOLE(PSTR("[Radio] Config: SPI %s CS=%d DIO0=%d DIO1=%d RST=%d BUSY=%d MISO=%d MOSI=%d SCK=%d bus=%d"),
+              moduleNameString, board.L_NSS, board.L_DI00, board.L_DI01, board.L_RST, board.L_BUSSY,
+              board.L_MISO, board.L_MOSI, board.L_SCK, board.L_SPI);
 
-if (board.L_radio == RADIO_LR1121)
-{
-
-
+  if (board.L_radio == RADIO_LR1121)
+  {
     rfswitch_pins[0] = RADIOLIB_LR11X0_DIO5;
     rfswitch_pins[1] = RADIOLIB_LR11X0_DIO6;
     rfswitch_pins[2] = RADIOLIB_LR11X0_DIO7;
@@ -156,10 +200,10 @@ if (board.L_radio == RADIO_LR1121)
 
 
     radioHal->setRfSwitchTable(rfswitch_pins, rfswitch_table);
-    Log::debug(PSTR("setRfSwitchTable(LR1121 DIO5/DIO6/DIO7)"));
-}
-else if (board.RX_EN != UNUSED && board.TX_EN != UNUSED)
-{
+    LOG_DEBUG(PSTR("setRfSwitchTable(LR1121 DIO5/DIO6/DIO7)"));
+  }
+  else if (board.RX_EN != UNUSED && board.TX_EN != UNUSED)
+  {
     rfswitch_pins[0] = board.RX_EN;
     rfswitch_pins[1] = board.TX_EN;
     rfswitch_pins[2] = RADIOLIB_NC;
@@ -172,23 +216,48 @@ else if (board.RX_EN != UNUSED && board.TX_EN != UNUSED)
     rfswitch_table[3] = END_OF_MODE_TABLE;
 
     radioHal->setRfSwitchTable(rfswitch_pins, rfswitch_table);
-    Log::debug(PSTR("setRfSwitchTable(RxEn->GPIO-%d, TxEn->GPIO-%d)"), board.RX_EN, board.TX_EN);
-}
+    LOG_DEBUG(PSTR("setRfSwitchTable(RxEn->GPIO-%d, TxEn->GPIO-%d)"), board.RX_EN, board.TX_EN);
+  }
+  else if (board.RX_EN != UNUSED && board.TX_EN == UNUSED)
+  {
+    // Single enable pin: powers the RF front end / antenna switch while the
+    // radio is active (e.g. GPIO15 on the Waveshare Pico-LoRa-SX1262).
+    rfswitch_pins[0] = board.RX_EN;
+    rfswitch_pins[1] = RADIOLIB_NC;
+    rfswitch_pins[2] = RADIOLIB_NC;
+    rfswitch_pins[3] = RADIOLIB_NC;
+    rfswitch_pins[4] = RADIOLIB_NC;
 
+    rfswitch_table[0] = {Module::MODE_IDLE, {LOW }};
+    rfswitch_table[1] = {Module::MODE_RX,   {HIGH}};
+    rfswitch_table[2] = {Module::MODE_TX,   {HIGH}};
+    rfswitch_table[3] = END_OF_MODE_TABLE;
 
+    radioHal->setRfSwitchTable(rfswitch_pins, rfswitch_table);
+    LOG_DEBUG(PSTR("setRfSwitchTable(RF enable->GPIO-%d)"), board.RX_EN);
+  }
 
+  begin();
 }
 
 int16_t Radio::begin()
 {
+  status.radio_ready = false;
+  if (!radioHal) {
+    status.radio_error = RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
+    return RADIOLIB_ERR_CHIP_NOT_FOUND;
+  }
   // pinMode (25, OUTPUT); // OE6ISP relay control pin
   // digitalWrite(25,0); // OE6ISP
 
   status.radio_ready = false;
   board_t board;
-  if (!ConfigManager::getInstance().getBoardConfig(board))
+  if (!ConfigStore::getInstance().getBoardConfig(board)) {
+    status.radio_error = -255;   // 
     return -1;
+  }
   
+
   ModemInfo &m = status.modeminfo;
   if (strcmp(m.modem_mode, "LoRa") == 0)
   {
@@ -227,7 +296,7 @@ int16_t Radio::begin()
       { 
         CHECK_ERROR(radioHal->setWhitening(true,m.whitening_seed));
       }else{
-        Log::console(PSTR("The whitening seed could not be configured for your board"));
+        LOG_CONSOLE(PSTR("The whitening seed could not be configured for your board"));
       }
     }      
   }
@@ -237,13 +306,17 @@ int16_t Radio::begin()
   // attach the ISR to radio interrupt
   radioHal->setPacketReceivedAction(setFlag);
   // start listening for LoRa packets
-  //Log::console(PSTR("[%s] Starting to listen to %s"), moduleNameString, m.satellite);
-  Log::console(PSTR("[%s] Starting to listen to %s @ %s mode @ %.4f MHz"), moduleNameString, m.satellite,m.modem_mode,(status.modeminfo.frequency * 1000000 + (status.modeminfo.freqOffset +  status.tle.freqDoppler)) / 1000000);
+  //LOG_CONSOLE(PSTR("[%s] Starting to listen to %s"), moduleNameString, m.satellite);
+  LOG_CONSOLE(PSTR("[%s] Starting to listen to %s @ %s mode @ %.4f MHz"), moduleNameString, m.satellite,m.modem_mode,(status.modeminfo.frequency * 1000000 + (status.modeminfo.freqOffset +  status.tle.freqDoppler)) / 1000000);
   radioHal->setRxBoostedGainMode(true);
   CHECK_ERROR(radioHal->startReceive());
   status.modeminfo.currentRssi = radioHal->getRSSI(false,true);
-
   status.radio_ready = true;
+  // The ping reports radio_error to the server: clear it once the radio is
+  // configured again, so an old failure (e.g. an FSK config this chip can't
+  // take) is not reported forever while the radio is actually working.
+  status.radio_error = 0;
+
   return RADIOLIB_ERR_NONE;
 }
 
@@ -254,157 +327,84 @@ void Radio::tle()
 
   if (status.modeminfo.tle[0] != 0) {
 
-#define MAP_MAXX 128
-#define MAP_MAXY 64
+  #define MAP_MAXX    128
+  #define MAP_MAXY     64
+  #define MAP_YOFFSET  20
 
-#define MAP_YOFFSET 20
-    int i;
-    char tmpstring[100];
-    // const char *tleName = "ISS (ZARYA)";
-    // const char *tlel1   = "1 25544U 98067A   20300.83097691  .00001534
-    // 00000-0  35580-4 0  9996"; const char *tlel2   = "2
-    // 25544  51.6453  57.0843 0001671  64.9808  73.0513 15.49338189252428";
-    // const uint8_t tiny_tle[34] =  { 0x15, 0x01, 0x62, 0x05, 0x4D, 0xB5, 0xED,
-    // 0x00, 0x00, 0x04, 0xBB, 0x0E, 0xE8, 0xD3, 0x2C, 0x7D, 0x47, 0x00, 0x00,
-    // 0x48, 0x5A, 0x18, 0xE0, 0xEE, 0x1E, 0x14, 0xCD, 0x59, 0xA4, 0x45, 0x1C,
-    // 0x00, 0x1A, 0x4F };
+  int i;
+  char tmpstring[100];
+  //const char *tleName = "ISS (ZARYA)";
+  //const char *tlel1   = "1 25544U 98067A   20300.83097691  .00001534  00000-0  35580-4 0  9996";
+  //const char *tlel2   = "2 25544  51.6453  57.0843 0001671  64.9808  73.0513 15.49338189252428";
 
-    const char *pcMyName = "tinyGS"; // Observer name
-    double dMyLAT =
-        ConfigManager::getInstance()
-            .getLatitude(); // Latitude (Breitengrad): N -> +, S -> -
-    double dMyLON = ConfigManager::getInstance().getLongitude();
-    ;                                  // Longitude (Längengrad): E -> +, W -> -
-    double dMyALT = status.tle.tgsALT; // Altitude ASL (m)
+  const char  *pcMyName = "tinyGS";    // Observer name
+  double       dMyLAT   = ConfigStore::getInstance().getLatitude();   // Latitude (Breitengrad): N -> +, S -> -
+  double       dMyLON   = ConfigStore::getInstance().getLongitude();   // Longitude (Längengrad): E -> +, W -> -
+  double       dMyALT   = status.tle.tgsALT;      // Altitude ASL (m)
 
-    double dfreqRX = status.modeminfo.frequency; // Nominal downlink frequency
-    double dfreqTX = status.modeminfo.frequency; // Nominal uplink frequency
+  double       dfreqRX  = status.modeminfo.frequency;  // Nominal downlink frequency
+  double       dfreqTX  = status.modeminfo.frequency;  // Nominal uplink frequency
 
-    struct tm *timeinfo;
-    time_t currenttime =
-        time(NULL); // oe6isp  time(NULL) +(status.tle.refresh/2000);       //
-                    // calculate the TLE for now + the half of the refresh time.
-    timeinfo = gmtime(&currenttime);
+  struct tm *timeinfo;
+  time_t currenttime = time(NULL);  // calculate the TLE for now + half the refresh time
+  timeinfo = gmtime(&currenttime);
 
-    int iYear = 1900 + timeinfo->tm_year; // Set start year
-    int iMonth = 1 + timeinfo->tm_mon;    // Set start month
-    int iDay = timeinfo->tm_mday;         // Set start day
-    int iHour = timeinfo->tm_hour;        // Set start hour
-    int iMinute = timeinfo->tm_min;       // Set start minute
-    int iSecond = timeinfo->tm_sec;       // Set start second
+  int iYear   = 1900 + timeinfo->tm_year;  // Set start year
+  int iMonth  = 1 + timeinfo->tm_mon;      // Set start month
+  int iDay    = timeinfo->tm_mday;         // Set start day
+  int iHour   = timeinfo->tm_hour;         // Set start hour
+  int iMinute = timeinfo->tm_min;          // Set start minute
+  int iSecond = timeinfo->tm_sec;          // Set start second
 
-    // Expecting the ISS to be at 289,61° elevation and 20,12° azimuth
-    // (Gpredict) Result will be 289,74° elevation and 20,44° azimuth...
-    // Expecting the sun to be at -60.79° elevation and 0.86° azimuth
-    // (https://www.sunearthtools.com/dp/tools/pos_sun.php) Result will be
-    // -60.79° elevation and 0.89° azimuth...
+  double dSunLAT = 0;  // Sun latitude
+  double dSunLON = 0;  // Sun longitude
+  double dSunAZ  = 0;  // Sun azimuth
+  double dSunEL  = 0;  // Sun elevation
 
-    double dSunLAT = 0; // Sun latitude
-    double dSunLON = 0; // Sun longitude
-    double dSunAZ = 0;  // Sun azimuth
-    double dSunEL = 0;  // Sun elevation
+  //int ixQTH = 0;  // Map pixel coordinate x of QTH
+  //int iyQTH = 0;  // Map pixel coordinate y of QTH
+  int ixSAT = 0;  // Map pixel coordinate x of satellite
+  int iySAT = 0;  // Map pixel coordinate y of satellite
+  //int ixSUN = 0;  // Map pixel coordinate x of sun
+  //int iySUN = 0;  // Map pixel coordinate y of sun
 
-    // int          ixQTH    = 0;           // Map pixel coordinate x of QTH
-    // int          iyQTH    = 0;           // Map pixel coordinate y of QTH
-    int ixSAT = 0; // Map pixel coordinate x of satellite
-    int iySAT = 0; // Map pixel coordinate y of satellite
-    // int          ixSUN    = 0;           // Map pixel coordinate x of sun
-    // int          iySUN    = 0;           // Map pixel coordinate y of sun
+  char acBuffer[20];   // Buffer for ASCII time
 
-    char acBuffer[20]; // Buffer for ASCII time
+  int aiSatFP[90][2];   // Array for storing the satellite footprint map coordinates
+  int aiSunFP[180][2];  // Array for storing the sunlight footprint map coordinates
+  P13Sun Sun;           // Create object for the sun
+  P13DateTime MyTime(iYear, iMonth, iDay, iHour, iMinute, iSecond);  // Set start time for the prediction
+  P13Observer MyQTH(pcMyName, dMyLAT, dMyLON, dMyALT);               // Set observer coordinates
+  P13Satellite_tGS MySAT(status.modeminfo.tle);                        // Create satellite data from TLE
 
-    int aiSatFP[90]
-               [2]; // Array for storing the satellite footprint map coordinates
-    int aiSunFP[180]
-               [2]; // Array for storing the sunlight footprint map coordinates
-    P13Sun Sun;     // Create object for the sun
-    P13DateTime MyTime(iYear, iMonth, iDay, iHour, iMinute,
-                       iSecond); // Set start time for the prediction
-    P13Observer MyQTH(pcMyName, dMyLAT, dMyLON,
-                      dMyALT);                    // Set observer coordinates
-    P13Satellite_tGS MySAT(status.modeminfo.tle); // Create ISS data from TLE
+  MyTime.ascii(acBuffer);                                     // Get time for prediction as ASCII string
+  MySAT.predict(MyTime);                                      // Predict satellite for specific time
+  MySAT.latlon(status.tle.dSatLAT, status.tle.dSatLON);     // Get the rectangular coordinates
+  MySAT.elaz(MyQTH, status.tle.dSatEL, status.tle.dSatAZ);  // Get azimuth and elevation for MyQTH
 
-    // latlon2xy(ixQTH, iyQTH, dMyLAT, dMyLON, MAP_MAXX, MAP_MAXY);      // Get
-    // x/y for the pixel map
-    // Serial.printf("\r\nPrediction for %s at %s (MAP %dx%d: x = %d,y =
-    // %d):\r\n\r\n", MySAT.c_ccSatName, MyQTH.c_ccObsName, MAP_MAXX, MAP_MAXY,
-    // ixQTH, iyQTH); Log::debug(PSTR( "Prediction for %s at %s"),
-    // MySAT.c_ccSatName, MyQTH.c_ccObsName); Log::debug(PSTR("Prediction for
-    // (Lat = %.2f%c, Lon = %.2f%c), Alt = %.1f m ASL):"), dMyLAT, (char)39,
-    // dMyLON, (char)39, dMyALT);
-    MyTime.ascii(acBuffer); // Get time for prediction as ASCII string
-    MySAT.predict(MyTime);  // Predict ISS for specific time
-    MySAT.latlon(status.tle.dSatLAT,
-                 status.tle.dSatLON); // Get the rectangular coordinates
-    MySAT.elaz(MyQTH, status.tle.dSatEL,
-               status.tle.dSatAZ); // Get azimut and elevation for MyQTH
+  latlon2xy(ixSAT, iySAT, status.tle.dSatLAT, status.tle.dSatLON, MAP_MAXX, MAP_MAXY);  // Get x/y for the pixel map
+  status.satPos[0] = ixSAT;
+  status.satPos[1] = iySAT;
 
-    latlon2xy(ixSAT, iySAT, status.tle.dSatLAT, status.tle.dSatLON, MAP_MAXX,
-              MAP_MAXY); // Get x/y for the pixel map
-    status.satPos[0] = ixSAT;
-    status.satPos[1] = iySAT;
+  if (status.tle.freqComp) {
+    status.tle.new_freqDoppler = (MySAT.doppler(dfreqRX, P13_FRX) - dfreqRX) * 1000000;
 
-    // Log::debug(PSTR("%s -> Lat: %.4f Lon: %.4f (MAP %dx%d: x = %d,y = %d) Az:
-    // %.2f El: %.2f\r\n\r\n"), acBuffer, status.tle.dSatLAT,
-    // status.tle.dSatLON, MAP_MAXX, MAP_MAXY, ixSAT, iySAT, status.tle.dSatAZ,
-    // status.tle.dSatEL); Log::debug(PSTR( "%s UTC"), acBuffer);
-    // Log::debug(PSTR( "Lat: %.2f%c Lon: %.2f%c Az: %.2f%c El: %.2f%c"),
-    // status.tle.dSatLAT, (char)39, status.tle.dSatLON, (char)39,
-    // status.tle.dSatAZ, (char)39, status.tle.dSatEL, (char)39);
-    // Log::debug(PSTR("RX: %.6f MHz, TX: %.6f MHz\r\n\r\n"),
-    // MySAT.doppler(dfreqRX, P13_FRX), MySAT.doppler(dfreqTX, P13_FTX));
-    // Log::debug(PSTR( "RX: %.5f MHz"), MySAT.doppler(dfreqRX, P13_FRX));
+    LOG_DEBUG_ASYNC(PSTR("Doppler -> New: %.2f Hz Old: %.2f Hz  Dif: %.2f Hz"),
+                    status.tle.new_freqDoppler, status.tle.freqDoppler,
+                    abs(status.tle.new_freqDoppler - status.tle.freqDoppler));
 
-    if (status.tle.freqComp) {
-
-      status.tle.new_freqDoppler =
-          (MySAT.doppler(dfreqRX, P13_FRX) - dfreqRX) * 1000000;
-      // Log::console(PSTR("[%s] Starting to listen to %s @ %s mode @ %.4f
-      // MHz"), moduleNameString,
-      // m.satellite,m.modem_mode,(status.modeminfo.frequency * 1000000 +
-      // (status.modeminfo.freqOffset +  status.tle.freqDoppler)) / 1000000);
-
-      // Serial.println( status.tle.freqDoppler );
-      // sprintf(tmpstring, "TX: %.5f MHz", MySAT.doppler(dfreqTX, P13_FTX));
-
-      // Calcualte ISS footprint
-      // Serial.printf("Satellite footprint map coordinates:\n\r");
-
-      // MySAT.footprint(aiSatFP, (sizeof(aiSatFP)/sizeof(int)/2), MAP_MAXX,
-      // MAP_MAXY, status.tle.dSatLAT, status.tle.dSatLON);
-
-      // Predict sun
-      // Sun.predict(MyTime);                // Predict ISS for specific time
-      // Sun.latlon(dSunLAT, dSunLON);       // Get the rectangular coordinates
-      // Sun.elaz(MyQTH, dSunEL, dSunAZ);    // Get azimut and elevation for
-      // MyQTH
-
-      // latlon2xy(ixSUN, iySUN, dSunLAT, dSunLON, MAP_MAXX, MAP_MAXY);
-
-      // Serial.printf("\r\nSun -> Lat: %.4f Lon: %.4f (MAP %dx%d: x = %d,y =
-      // %d) Az: %.2f El: %.2f\r\n\r\n", dSunLAT, dSunLON, MAP_MAXX, MAP_MAXY,
-      // ixSUN, iySUN, dSunAZ, dSunEL);
-
-      Log::debugAsync(
-          PSTR("Doppler -> New: %.2f Hz Old: %.2f Hz  Dif: %.2f Hz"),
-          status.tle.new_freqDoppler, status.tle.freqDoppler,
-          abs(status.tle.new_freqDoppler - status.tle.freqDoppler));
-
-      if (status.tle.dSatEL > 0) // oe6isp
-      {
-        if (abs(status.tle.new_freqDoppler - status.tle.freqDoppler) >
-            status.tle.freqTol) {
-          //  status.tle.freqDoppler = status.tle.new_freqDoppler;
-          status.tle.freqDoppler =
-              status.tle.new_freqDoppler - status.tle.freqTol; // OE6ISP
-          setFrequency();
-        }
+    if (status.tle.dSatEL > 0) // oe6isp
+    {
+      if (abs(status.tle.new_freqDoppler - status.tle.freqDoppler) > status.tle.freqTol) {
+        //  status.tle.freqDoppler = status.tle.new_freqDoppler;
+        status.tle.freqDoppler = status.tle.new_freqDoppler - status.tle.freqTol;  // OE6ISP
+        setFrequency();
       }
     }
   } else {
-
     status.tle.freqDoppler = 0;
     status.tle.new_freqDoppler = 0;
+  }
   }
 }
 
@@ -432,22 +432,25 @@ void Radio::disableInterrupt()
 
 void Radio::startRx()
 {
+  if (!radioHal) return;
   radioHal->setRxBoostedGainMode(true);
   // put module back to listen mode
   radioHal->startReceive();
 
-  // we're rea  dy to receive more packets,
+  // we're ready to receive more packets,
   // enable interrupt service routine
   enableInterrupt();
   }
 
   void Radio::clearPacketReceivedAction()
   {
+    if (!radioHal) return;
     radioHal->clearPacketReceivedAction();
   }
 
  void Radio::currentRssi()
 {
+  if (!radioHal) return;
   // get current RSSI
   status.modeminfo.currentRssi = radioHal->getRSSI(false,true);
 
@@ -456,10 +459,10 @@ void Radio::startRx()
 void Radio::setFrequency()
 {
   // get current RSSI
-  Log::debugAsync(PSTR("Base: %.4f Mhz Offset: %.1f Hz Doppler: %.1f Hz "),status.modeminfo.frequency, status.modeminfo.freqOffset,status.tle.freqDoppler);
+  LOG_DEBUG_ASYNC(PSTR("Base: %.4f Mhz Offset: %.1f Hz Doppler: %.1f Hz "),status.modeminfo.frequency, status.modeminfo.freqOffset,status.tle.freqDoppler);
   begin();
   //radioHal->setFrequency( (status.modeminfo.frequency * 1000000 + (status.modeminfo.freqOffset +  status.tle.freqDoppler)) / 1000000);
-  //Log::debug(PSTR("Base: %.4f Mhz Offset: %.1f Hz Doppler: %.1f Hz --> Modem: %.4f Mhz"),status.modeminfo.frequency, status.modeminfo.freqOffset,status.tle.freqDoppler,(status.modeminfo.frequency * 1000000 + (status.modeminfo.freqOffset +  status.tle.freqDoppler)) / 1000000);
+  //LOG_DEBUG(PSTR("Base: %.4f Mhz Offset: %.1f Hz Doppler: %.1f Hz --> Modem: %.4f Mhz"),status.modeminfo.frequency, status.modeminfo.freqOffset,status.tle.freqDoppler,(status.modeminfo.frequency * 1000000 + (status.modeminfo.freqOffset +  status.tle.freqDoppler)) / 1000000);
   //Serial.print("base: ");
   //Serial.println( status.modeminfo.frequency ,4 );
   //Serial.print("offset: ");
@@ -477,9 +480,10 @@ void Radio::setFrequency()
 
 int16_t Radio::sendTx(uint8_t *data, size_t length)
 {
-  if (!ConfigManager::getInstance().getAllowTx())
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
+  if (!ConfigStore::getInstance().getAllowTx())
   {
-    Log::error(PSTR("TX disabled by config"));
+    LOG_ERROR(PSTR("TX disabled by config"));
     return -1;
   }
   disableInterrupt();
@@ -507,6 +511,7 @@ int16_t Radio::sendTestPacket()
 
 int16_t Radio::moduleSleep()
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   return radioHal->sleep();
 }
 
@@ -558,7 +563,7 @@ uint8_t Radio::listen()
       newPacketInfo.snr == status.lastPacketInfo.snr &&
       newPacketInfo.frequencyerror == status.lastPacketInfo.frequencyerror)
   {
-    Log::consoleAsync(PSTR("Interrupt triggered but no new data available. Check wiring and electrical interferences."));
+    LOG_CONSOLE_ASYNC(PSTR("Interrupt triggered but no new data available. Check wiring and electrical interferences."));
     delete[] respFrame;
     delete[] respFrame_raw;
     startRx();
@@ -576,7 +581,7 @@ uint8_t Radio::listen()
   status.lastPacketInfo.usec_time = (int64_t)tv_rx.tv_usec + tv_rx.tv_sec * 1000000LL;
   if (currenttime < 0)
   {
-    Log::error(PSTR("Failed to obtain time"));
+    LOG_ERROR(PSTR("Failed to obtain time"));
     status.lastPacketInfo.time[0] = '\0';
   }
   else
@@ -595,7 +600,7 @@ uint8_t Radio::listen()
   status.lastPacketInfo.frequencyerror = newPacketInfo.frequencyerror;
 
   // print RSSI (Received Signal Strength Indicator) - use async to avoid blocking
-  Log::consoleAsync(PSTR("[%s] RSSI:\t\t%f dBm\n[%s] SNR:\t\t%f dB\n[%s] Frequency error:\t%f Hz"),
+  LOG_CONSOLE_ASYNC(PSTR("[%s] RSSI:\t\t%f dBm\n[%s] SNR:\t\t%f dB\n[%s] Frequency error:\t%f Hz"),
    moduleNameString, status.lastPacketInfo.rssi, 
    moduleNameString, status.lastPacketInfo.snr, 
    moduleNameString, status.lastPacketInfo.frequencyerror);
@@ -603,7 +608,7 @@ uint8_t Radio::listen()
   if (state == RADIOLIB_ERR_NONE && respLen > 0)
   {
     // read optional data - use async logging to avoid blocking
-    Log::consoleAsync(PSTR("Packet (%u bytes):"), respLen);
+    LOG_CONSOLE_ASYNC(PSTR("Packet (%u bytes):"), respLen);
     // uint16_t buffSize = respLen * 2 + 1;
     // if (buffSize > 255)
     //   buffSize = 255;
@@ -612,7 +617,7 @@ uint8_t Radio::listen()
     // {
     //   sprintf(byteStr + i * 2 % (buffSize - 1), "%02x", respFrame[i]);
     //   if (i * 2 % buffSize == buffSize - 3 || i == respLen - 1)
-    //     Log::consoleAsync(PSTR("%s"), byteStr); // async logging for hex dump
+    //     LOG_CONSOLE_ASYNC(PSTR("%s"), byteStr); // async logging for hex dump
     // }
     // delete[] byteStr;
 
@@ -626,7 +631,7 @@ uint8_t Radio::listen()
        || status.modeminfo.framing==3  //framing=3 -> Scrambled(x17x12) -> NRZS -> AX.25                       
          ) 
         {
-        Log::consoleAsync(PSTR("Processing AX.25 frame..."));
+        LOG_CONSOLE_ASYNC(PSTR("Processing AX.25 frame..."));
 
         // Add Synch Frame Word to the received data 
         for (int i=0;i<sizeof(status.modeminfo.fsw);i++){
@@ -653,10 +658,10 @@ uint8_t Radio::listen()
           if (sizeAx25bin>=1){
             Log::log_packet(ax25bin,sizeAx25bin);
           }else{
-            Log::consoleAsync(PSTR("No data found in packet."));
+            LOG_CONSOLE_ASYNC(PSTR("No data found in packet."));
           }
           packet_logged=true;
-          Log::consoleAsync(PSTR("Frame error!"));
+          LOG_CONSOLE_ASYNC(PSTR("Frame error!"));
           sizeAx25bin=12;
           const char texto[] = "Frame error!";
           for (int i=0;i<(sizeAx25bin);i++){
@@ -681,21 +686,21 @@ uint8_t Radio::listen()
       }
 
       if (status.modeminfo.framing==10){ //framing=10 -> AX.100 Mode 5 (Golay + CCSDS-RS) new mode thanks to the work of OE6ISP
-        Log::consoleAsync(PSTR("Processing AX.100 Mode 5 frame..."));
+        LOG_CONSOLE_ASYNC(PSTR("Processing AX.100 Mode 5 frame..."));
         uint8_t *ax100_out = new uint8_t[AX100_M5_MAX_OUT];
         int ax100_len = 0;
         ax100_mode5_info_t ax100_info;
         int ax100_result = ax100_mode5_decode(respFrame, (int)respLen,
                                               ax100_out, &ax100_len, &ax100_info);
         if (ax100_result == 0 && ax100_len > 0) {  // OE6ISP
-          Log::consoleAsync(PSTR("AX.100 Mode5 OK: Golay_errs=%d RS_errs=%d frame_len=%d payload=%d"),
+          LOG_CONSOLE_ASYNC(PSTR("AX.100 Mode5 OK: Golay_errs=%d RS_errs=%d frame_len=%d payload=%d"),
             ax100_info.golay_errors, ax100_info.rs_errors,
             ax100_info.frame_len, ax100_len);
           delete[] respFrame;
           respFrame = ax100_out;
           respLen   = (size_t)ax100_len;
         } else {
-          Log::consoleAsync(PSTR("AX.100 Mode5 decode failed (err=%d)"), ax100_result);
+          LOG_CONSOLE_ASYNC(PSTR("AX.100 Mode5 decode failed (err=%d)"), ax100_result);
 		  // mark as false OE6ISP *************************************************************************	
 		  status.lastPacketInfo.crc_error = true; //OE6ISP
           delete[] ax100_out;
@@ -704,7 +709,7 @@ uint8_t Radio::listen()
       }
 
       board_t board;
-      ConfigManager::getInstance().getBoardConfig(board);
+      ConfigStore::getInstance().getBoardConfig(board);
       // check CRC by software if pckt is <65 bytes, of if it's bigger only for modules SX126x 
       if (frame_error==0 && (status.modeminfo.crc_by_sw || status.modeminfo.framing==10 )
         && ( board.L_radio==RADIO_SX1268 || board.L_radio==RADIO_SX1262 || respLen < 65 ))
@@ -728,11 +733,11 @@ uint8_t Radio::listen()
             ((uint32_t)respFrame[respLen-2] <<  8) |
             ((uint32_t)respFrame[respLen-1]);
           
-          //Log::consoleAsync(PSTR("Received CRC32C: %08lX"),crcfield32);
+          //LOG_CONSOLE_ASYNC(PSTR("Received CRC32C: %08lX"),crcfield32);
 
           fcs32 = crc32c(respFrame,respLen-4);
           
-          //Log::consoleAsync(PSTR("Calculated CRC32C: %08lX"),fcs32);
+          //LOG_CONSOLE_ASYNC(PSTR("Calculated CRC32C: %08lX"),fcs32);
         }  // OE6ISP *********************************************************************************
         else
         {
@@ -753,7 +758,7 @@ uint8_t Radio::listen()
           }else{
             crcfield=msb*256+lsb;
           }
-          Log::consoleAsync(PSTR("Received CRC: %X Calculated CRC: %X"),crcfield,fcs);
+          LOG_CONSOLE_ASYNC(PSTR("Received CRC: %X Calculated CRC: %X"),crcfield,fcs);
         }
         if ((  status.modeminfo.framing==1  //framing=1 -> NRZS -> AX.25 Frame
             || status.modeminfo.framing==3  //framing=3 -> Scrambled(x17x12) -> NRZS -> AX.25  
@@ -771,7 +776,7 @@ uint8_t Radio::listen()
 		if (status.modeminfo.framing==10)         {
             if (fcs32 != crcfield32){
               status.lastPacketInfo.crc_error = true;
-              Log::consoleAsync(PSTR("Error_CRC"));
+              LOG_CONSOLE_ASYNC(PSTR("Error_CRC"));
               const char cad[] = "Error_CRC";
               respLen=9;
               for (int i=0;i<9;i++){
@@ -783,7 +788,7 @@ uint8_t Radio::listen()
           {
           if (fcs!=crcfield){
               status.lastPacketInfo.crc_error = true;
-              Log::consoleAsync(PSTR("Error_CRC"));
+              LOG_CONSOLE_ASYNC(PSTR("Error_CRC"));
               const char cad[] = "Error_CRC";
               respLen=9;
               for (int i=0;i<9;i++){
@@ -794,7 +799,7 @@ uint8_t Radio::listen()
         }
         else
         {
-          Log::consoleAsync(PSTR("CRC Check not performed"));}
+          LOG_CONSOLE_ASYNC(PSTR("CRC Check not performed"));}
       }
     }
 
@@ -819,7 +824,7 @@ uint8_t Radio::listen()
 
       if (filter_flag)
       {
-        Log::consoleAsync(PSTR("Filter enabled, doesn't looks like the expected satellite packet"));
+        LOG_CONSOLE_ASYNC(PSTR("Filter enabled, doesn't looks like the expected satellite packet"));
         delete[] respFrame;
         delete[] respFrame_raw;
         startRx();
@@ -841,7 +846,7 @@ uint8_t Radio::listen()
     }
     else
     {
-      Log::consoleAsync(PSTR("Filter enabled, Error CRC filtered"));
+      LOG_CONSOLE_ASYNC(PSTR("Filter enabled, Error CRC filtered"));
       delete[] respFrame;
       delete[] respFrame_raw;
       startRx();
@@ -859,7 +864,6 @@ uint8_t Radio::listen()
   // status.tle.freqDoppler = 1; // oe6isp 99999  
   // tle(); // oe6isp
 
-
   // put module back to listen mode
   startRx();
 
@@ -870,19 +874,19 @@ uint8_t Radio::listen()
   else if (state == RADIOLIB_ERR_CRC_MISMATCH)
   {
     // packet was received, but is malformed
-    Log::consoleAsync(PSTR("[%s] CRC error! Data cannot be retrieved"), moduleNameString);
+    LOG_CONSOLE_ASYNC(PSTR("[%s] CRC error! Data cannot be retrieved"), moduleNameString);
     return 2;
   }
   else if (state == RADIOLIB_ERR_LORA_HEADER_DAMAGED)
   {
     // packet was received, but is malformed
-    Log::consoleAsync(PSTR("[%S] Damaged header! Data cannot be retrieved"), moduleNameString);
+    LOG_CONSOLE_ASYNC(PSTR("[%S] Damaged header! Data cannot be retrieved"), moduleNameString);
     return 2;
   }
   else
   {
     // some other error occurred
-    Log::consoleAsync(PSTR("[%s] Failed, code %d"), moduleNameString, state);
+    LOG_CONSOLE_ASYNC(PSTR("[%s] Failed, code %d"), moduleNameString, state);
     return 3;
   }
 }
@@ -891,11 +895,11 @@ void Radio::readState(int state)
 {
   if (state == RADIOLIB_ERR_NONE)
   {
-    Log::error(PSTR("success!"));
+    LOG_ERROR(PSTR("success!"));
   }
   else
   {
-    Log::error(PSTR("failed, code %d"), state);
+    LOG_ERROR(PSTR("failed, code %d"), state);
     return;
   }
 }
@@ -903,12 +907,13 @@ void Radio::readState(int state)
 // remote
 int16_t Radio::remote_freq(char *payload, size_t payload_len)
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   float frequency = _atof(payload, payload_len);
-  Log::console(PSTR("Set Frequency: %.3f MHz"), frequency);
+  LOG_CONSOLE(PSTR("Set Frequency: %.3f MHz"), frequency);
 
   int16_t state = 0;
   board_t board;
-  if (!ConfigManager::getInstance().getBoardConfig(board))
+  if (!ConfigStore::getInstance().getBoardConfig(board))
     return -1;
   if (board.L_radio)
   {
@@ -932,12 +937,13 @@ int16_t Radio::remote_freq(char *payload, size_t payload_len)
 
 int16_t Radio::remoteSetFreqOffset(char *payload, size_t payload_len)
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   StaticJsonDocument<96> doc;
   deserializeJson(doc, payload, payload_len);
 
   if (doc.size()==1) {
     float frequency_offset = doc[0];
-    Log::console(PSTR("Set Frequency OffSet to %.3f Hz"), frequency_offset);
+    LOG_CONSOLE(PSTR("Set Frequency OffSet to %.3f Hz"), frequency_offset);
     status.modeminfo.freqOffset = frequency_offset ;
     return 0;
   }
@@ -945,7 +951,7 @@ int16_t Radio::remoteSetFreqOffset(char *payload, size_t payload_len)
 
   if (doc.size()==0) {
      float frequency_offset = _atof(payload, payload_len);
-    Log::console(PSTR("Set Frequency OffSet to %.3f Hz"), frequency_offset);
+    LOG_CONSOLE(PSTR("Set Frequency OffSet to %.3f Hz"), frequency_offset);
     status.modeminfo.freqOffset = frequency_offset ;
     return 0;
   } 
@@ -955,7 +961,7 @@ int16_t Radio::remoteSetFreqOffset(char *payload, size_t payload_len)
     float frequency_offset = doc[0];
     status.tle.freqTol =  doc[1];
     status.tle.refresh =  doc[2];
-    Log::console(PSTR("Set Frequency OffSet to %.3f Hz  Tol: %d Hz Refresh: %d ms"), frequency_offset,status.tle.freqTol,status.tle.refresh);
+    LOG_CONSOLE(PSTR("Set Frequency OffSet to %.3f Hz  Tol: %d Hz Refresh: %d ms"), frequency_offset,status.tle.freqTol,status.tle.refresh);
     status.modeminfo.freqOffset = frequency_offset ;
     return 0;
   }
@@ -965,7 +971,7 @@ int16_t Radio::remoteSetFreqOffset(char *payload, size_t payload_len)
 
 /*
   float frequency_offset = _atof(payload, payload_len);
-  Log::console(PSTR("Set Frequency OffSet to %.3f Hz"), frequency_offset);
+  LOG_CONSOLE(PSTR("Set Frequency OffSet to %.3f Hz"), frequency_offset);
   status.modeminfo.freqOffset = frequency_offset ;
   */
   
@@ -990,6 +996,7 @@ int16_t Radio::remoteSetFreqOffset(char *payload, size_t payload_len)
 
 int16_t Radio::remote_begin_lora(char *payload, size_t payload_len)
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   StaticJsonDocument<256> doc;
   deserializeJson(doc, payload, payload_len);
   float freq = doc[0];
@@ -1007,12 +1014,12 @@ int16_t Radio::remote_begin_lora(char *payload, size_t payload_len)
   char sw68StrHex[3];
   sprintf(sw78StrHex, "%1x", syncWord78);
   sprintf(sw68StrHex, "%2x", syncWord68);
-  Log::console(PSTR("Set Frequency: %.3f MHz\nSet bandwidth: %.3f MHz\nSet spreading factor: %u\nSet coding rate: %u\nSet sync Word 127x: 0x%s\nSet sync Word 126x: 0x%s"), freq, bw, sf, cr, sw78StrHex, sw68StrHex);
-  Log::console(PSTR("Set Power: %d\nSet C limit: %u\nSet Preamble: %u\nSet Gain: %u"), power, current_limit, preambleLength, gain);
+  LOG_CONSOLE(PSTR("Set Frequency: %.3f MHz\nSet bandwidth: %.3f MHz\nSet spreading factor: %u\nSet coding rate: %u\nSet sync Word 127x: 0x%s\nSet sync Word 126x: 0x%s"), freq, bw, sf, cr, sw78StrHex, sw68StrHex);
+  LOG_CONSOLE(PSTR("Set Power: %d\nSet C limit: %u\nSet Preamble: %u\nSet Gain: %u"), power, current_limit, preambleLength, gain);
 
   int16_t state = 0;
   board_t board;
-  if (!ConfigManager::getInstance().getBoardConfig(board))
+  if (!ConfigStore::getInstance().getBoardConfig(board))
     return -1;
   if (board.L_radio)
   {
@@ -1024,7 +1031,7 @@ int16_t Radio::remote_begin_lora(char *payload, size_t payload_len)
   else
   {
     board_t board;
-    if (!ConfigManager::getInstance().getBoardConfig(board))
+    if (!ConfigStore::getInstance().getBoardConfig(board))
       return -1;
     state = ((SX1268 *)lora)->begin(freq + status.modeminfo.freqOffset, bw, sf, cr, syncWord68, power, preambleLength, board.L_TCXO_V);
     ((SX1268 *)lora)->startReceive();
@@ -1048,6 +1055,7 @@ int16_t Radio::remote_begin_lora(char *payload, size_t payload_len)
 
 int16_t Radio::remote_begin_fsk(char *payload, size_t payload_len)
 {
+  if (!radioHal) return RADIOLIB_ERR_CHIP_NOT_FOUND;   // no radio configured
   StaticJsonDocument<256> doc;
   deserializeJson(doc, payload, payload_len);
   float freq = doc[0];
@@ -1060,12 +1068,12 @@ int16_t Radio::remote_begin_fsk(char *payload, size_t payload_len)
   uint8_t len = doc[7]; // ook and datashape
   
 
-  Log::console(PSTR("Set Frequency: %.3f MHz\nSet bit rate: %.3f\nSet Frequency deviation: %.3f kHz\nSet receiver bandwidth: %.3f kHz\nSet Power: %d"), freq, br, freqDev, rxBw, power);
-  Log::console(PSTR("Set Preamble Length: %u\nOOK Modulation %s\nSet datashaping %u"), preambleLength, (ook == 255) ? F("ON") : F("OFF"), ook);
+  LOG_CONSOLE(PSTR("Set Frequency: %.3f MHz\nSet bit rate: %.3f\nSet Frequency deviation: %.3f kHz\nSet receiver bandwidth: %.3f kHz\nSet Power: %d"), freq, br, freqDev, rxBw, power);
+  LOG_CONSOLE(PSTR("Set Preamble Length: %u\nOOK Modulation %s\nSet datashaping %u"), preambleLength, (ook == 255) ? F("ON") : F("OFF"), ook);
 
   int16_t state = 0;
   board_t board;
-  if (!ConfigManager::getInstance().getBoardConfig(board))
+  if (!ConfigStore::getInstance().getBoardConfig(board))
     return -1;
   if (board.L_radio)
   {
@@ -1081,7 +1089,7 @@ int16_t Radio::remote_begin_fsk(char *payload, size_t payload_len)
   else
   {
     board_t board;
-    if (!ConfigManager::getInstance().getBoardConfig(board))
+    if (!ConfigStore::getInstance().getBoardConfig(board))
       return -1;
     state = ((SX1268 *)lora)->beginFSK(freq + status.modeminfo.freqOffset, br, freqDev, rxBw, power, preambleLength, board.L_TCXO_V);
     ((SX1268 *)lora)->setDataShaping(ook);
