@@ -56,9 +56,9 @@ All data received by TinyGS Ground Stations are showed at our TinyGS website
 
 At this web you can see:
 
-- [Ground Stations list](https://tinygs.com/stations)
-- [Supported satellites](https://tinygs.com/satellites)
-- [All data packets received by the community in real time](https://tinygs.com/packets)
+- Ground Stations list
+- Supported satellites
+- All data packets received by the community in real time
 
 At your personal area you can edit some parameters of your Ground Stations remotely.
 
