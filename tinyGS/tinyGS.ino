@@ -1,5 +1,5 @@
 /***********************************************************************
-  tinyGS.ini - GroundStation firmware
+  tinyGS.ino - GroundStation firmware
   
   Copyright (C) 2020 -2021 @G4lile0, @gmag12 and @dev_4m1g0
 
@@ -79,10 +79,11 @@
 #include "src/Logger/Logger.h"
 #include "time.h"
 #include "src/Mqtt/MQTT_credentials.h"
+#include "src/Identity/StationIdentity.h"
 #include "src/Improv/tinygs_improv.h"
 
 
-#if  RADIOLIB_VERSION_MAJOR != (0x07) || RADIOLIB_VERSION_MINOR != (0x06) || RADIOLIB_VERSION_PATCH != (0x00) || RADIOLIB_VERSION_EXTRA != (0x00)
+#if  RADIOLIB_VERSION_MAJOR != (0x07) || RADIOLIB_VERSION_MINOR != (0x08) || RADIOLIB_VERSION_PATCH != (0x01) || RADIOLIB_VERSION_EXTRA != (0x00)
 #error "You are not using the correct version of RadioLib please copy TinyGS/lib/RadioLib on Arduino/libraries"
 #endif
 
@@ -141,6 +142,10 @@ void setup()
 #else
   setCpuFrequencyMhz(240);
 #endif
+  // Large TX buffer: the boot log is emitted in a burst and the default buffer
+  // (256 B) fills up and `Log` truncates lines with "...", losing evidence
+  // (e.g. the radio banner).
+  Serial.setTxBufferSize(4096);
   Serial.begin(115200);
   delay (100);
   
@@ -196,7 +201,6 @@ bool mqttAutoconf () {
           //Log::console(PSTR("Error fetching credentials, please check your internet connection and try again"));
             return false;
         }
-        Log::debug ("result: %s", result.c_str ());
         delay (1000);
         StaticJsonDocument<1024> doc;
         DeserializationError error = deserializeJson (doc, result);
@@ -216,7 +220,6 @@ bool mqttAutoconf () {
             const char* mqttPort = doc["mqtt"]["port"];
 
             Log::debug ("MQTT User: %s", mqttUser);
-            Log::debug ("MQTT Pass: %s", mqttPass);
             Log::debug ("MQTT Server: %s", mqttServer);
             Log::debug ("MQTT Port: %s", mqttPort);
 
@@ -238,7 +241,7 @@ bool mqttAutoconf () {
 
             if (doc["config"].containsKey ("adminPw")) {
                 const char* adminPw = doc["config"]["adminPw"];
-                Log::console ("Admin Password: %s", adminPw);
+                Log::console ("Admin password received");
                 strncpy (configManager.getApPasswordParameter ()->valueBuffer, adminPw, configManager.getApPasswordParameter ()->getLength ());
             }
             if (doc["config"].containsKey ("latitude") && doc["config"].containsKey ("longitude")) {
@@ -266,6 +269,9 @@ bool mqttAutoconf () {
             }
         }
 
+        if (doc.containsKey ("ticket"))
+            StationIdentity::getInstance ().saveTicket (doc["ticket"]);
+
         configManager.saveConfig ();
 
         return true;
@@ -276,6 +282,7 @@ unsigned long lastTleRefresh = millis();
 
 void loop() {  
     configManager.doLoop ();
+    configManager.checkScheduledRestart ();
     if (configManager.isFailSafeActive ())
   {
     static bool updateAttepted = false;
@@ -385,8 +392,9 @@ void checkButton()
 void handleSerial () {
     while (Serial.available () > 0) {
         yield ();
+        improvWiFi.expirePartialFrame ();
         byte next = Serial.peek ();
-        if (next == 'I') {
+        if (next == 'I' || improvWiFi.isParsing ()) {
             improvWiFi.handleImprovPacket ();
         } else {
             handleRawSerial ();
@@ -425,6 +433,11 @@ void handleRawSerial()
         ESP.restart();
         break;
       case 'p':
+        if (!radio.isReady())
+        {
+          Log::console(PSTR("Radio is not initialized. Configure the board first."));
+          break;
+        }
         if (!configManager.getAllowTx())
         {
           Log::console(PSTR("Radio transmission is not allowed by config! Check your config on the web panel and make sure transmission is allowed by local regulations"));

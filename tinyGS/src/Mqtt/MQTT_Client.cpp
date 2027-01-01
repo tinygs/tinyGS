@@ -26,6 +26,8 @@
 #include "../Radio/Radio.h"
 #include "../OTA/OTA.h"
 #include "../Logger/Logger.h"
+#include "../Identity/StationIdentity.h"
+#include "../Identity/MqttPassword.h"
 #include <esp_ota_ops.h>
 
 
@@ -51,7 +53,9 @@ void MQTT_Client::loop()
   if (!connected())
   {
     status.mqtt_connected = false;
-    if (millis() - lastConnectionAtempt > reconnectionInterval * connectionAtempts + randomTime)
+    // Two TLS connections at once may not fit in memory
+    if (!MqttPassword::getInstance().isBusy() &&
+        millis() - lastConnectionAtempt > reconnectionInterval * connectionAtempts + randomTime)
     {
       Log::debug(PSTR("Random reconnection delay: %lu ms"), randomTime);
       lastConnectionAtempt = millis();
@@ -68,7 +72,7 @@ void MQTT_Client::loop()
     status.mqtt_connected = true;
   }
 
-  if (connectionAtempts > connectionTimeout)
+  if (connectionAtempts > connectionTimeout && !MqttPassword::getInstance().isBusy())
   {
     Log::console(PSTR("Unable to connect to MQTT Server after many atempts. Restarting..."));
     // if board is on LOW POWER mode instead of directly reboot it, force a 4hours deep sleep. 
@@ -96,11 +100,32 @@ void MQTT_Client::loop()
 
   PubSubClient::loop();
 
+  if (MqttPassword::getInstance().loop(connected()))
+  {
+    // The waits and the restart were for the refused passwords, not for this one
+    connectionAtempts = 0;
+    lastConnectionAtempt = millis() - randomTime - 1;
+  }
+  if (connected())
+  {
+    // The server could not verify the welcome of this boot: send it again in the next ping, or it would not know
+    // until the next restart that this station can change its password
+    if (StationIdentity::getInstance().loop())
+      scheduleRestart();
+    answerPassword();
+  }
+
   // Procesar cola de paquetes RX pendientes (para burst de imágenes FSK)
   processRxQueue();
 
   unsigned long now = millis();
-  if (now - lastPing > pingInterval && connected())
+  if (now - lastPing > pingInterval && connected() && StationIdentity::getInstance().isBusy())
+  {
+    // The server restarts the stations that report little free memory, and the registration of the key takes about
+    // 45 kB for some seconds. Look again a bit later, when its memory is free.
+    lastPing = now - pingInterval + pingRetry;
+  }
+  else if (now - lastPing > pingInterval && connected())
   {
     lastPing = now;
     if (scheduledRestart)
@@ -119,7 +144,7 @@ void MQTT_Client::loop()
       char buffer[256];
       serializeJson(doc, buffer);
       Log::debug(PSTR("%s"), buffer);
-      publish(buildTopic(teleTopic, topicPing).c_str(), buffer, false);
+      publishSigned(buildTopic(teleTopic, topicPing), buffer);
     }
   }
 }
@@ -131,12 +156,15 @@ void MQTT_Client::reconnect()
   char clientId[13];
   sprintf(clientId, "%04X%08X", (uint16_t)(chipId >> 32), (uint32_t)chipId);
 
-  if (connect(clientId, configManager.getMqttUser(), configManager.getMqttPass(), buildTopic(teleTopic, topicStatus).c_str(), 2, false, "0"))
+  MqttPassword &mqttPassword = MqttPassword::getInstance();
+  if (connect(clientId, configManager.getMqttUser(), mqttPassword.get(), buildTopic(teleTopic, topicStatus).c_str(), 2, false, "0"))
   {
     yield();
     Log::console(PSTR("Connected to MQTT!"));
     status.mqtt_connected = true;
+    mqttPassword.accepted();
     subscribeToAll();
+    StationIdentity::getInstance().begin();
     sendWelcome();
   }
   else
@@ -164,6 +192,11 @@ void MQTT_Client::reconnect()
       case MQTT_CONNECT_BAD_CREDENTIALS:
       case MQTT_CONNECT_UNAUTHORIZED:
       {
+        if (mqttPassword.rejected())
+        {
+          Log::console(PSTR("The server refuses this MQTT password, trying the other one"));
+          break;
+        }
         char ipBuffer[16];
         WiFi.localIP().toString().toCharArray(ipBuffer, sizeof(ipBuffer));
         Log::console(PSTR("MQTT authentication failure. You can check the MQTT credentials connecting to the config panel on the ip: %s."), ipBuffer);
@@ -211,6 +244,35 @@ String MQTT_Client::buildTopic(const char *baseTopic, const char *cmnd)
   return String(topicBuffer);
 }
 
+// PubSubClient silently drops the messages that do not fit in its buffer
+bool MQTT_Client::publishText(const String& topic, const char* text)
+{
+  if (publish(topic.c_str(), text, false))
+    return true;
+  Log::error(PSTR("Message not sent to %s (%u bytes)"), topic.c_str(), strlen(text));
+  return false;
+}
+
+// Every message is signed here, just before sending it: the server expects the counters in order, and the received
+// packets may have waited in the queue. Without a key it is sent as it is.
+bool MQTT_Client::publishSigned(const String& topic, const char* text)
+{
+  String json(text);
+  StationIdentity::getInstance().sign(json, topic.c_str());
+  return publishText(topic, json.c_str());
+}
+
+// The decryption is too slow for the callback, so the command waits until here
+void MQTT_Client::answerPassword()
+{
+  String text;
+  if (!MqttPassword::getInstance().process(text))
+    return;
+  const String topic = buildTopic(teleTopic, topicNmc);
+  if (StationIdentity::getInstance().sign(text, topic.c_str()))
+    publishText(topic, text.c_str());
+}
+
 void MQTT_Client::subscribeToAll()
 {
   subscribe(buildTopic(globalTopic, "#").c_str());
@@ -228,7 +290,7 @@ void MQTT_Client::sendWelcome()
   char clientId[13];
   sprintf(clientId, "%04X%08X", (uint16_t)(chipId >> 32), (uint32_t)chipId);
 
-  const size_t capacity = JSON_ARRAY_SIZE(2) + JSON_OBJECT_SIZE(18) + 22 + 20 + 20 + 20 + 40 + 20 + 40;
+  const size_t capacity = JSON_ARRAY_SIZE(2) + JSON_OBJECT_SIZE(22) + 22 + 20 + 20 + 20 + 40 + 20 + 40;
   DynamicJsonDocument doc(capacity);
   JsonArray station_location = doc.createNestedArray("station_location");
   station_location.add(configManager.getLatitude());
@@ -263,9 +325,11 @@ void MQTT_Client::sendWelcome()
   Log::debug(PSTR("ESP-IDF version: %s"), esp_get_idf_version());
 
 
-  char buffer[1048];
-  serializeJson(doc, buffer);
-  publish(buildTopic(teleTopic, topicWelcome).c_str(), buffer, false);
+  const String topic = buildTopic(teleTopic, topicWelcome);
+  String text;
+  serializeJson(doc, text);
+  MqttPassword::getInstance().addVersions(text);
+  publishSigned(topic, text.c_str());
 }
 
 void MQTT_Client::sendRx(String packet, bool noisy, String raw_packet)
@@ -320,7 +384,7 @@ void MQTT_Client::sendRx(String packet, bool noisy, String raw_packet)
   
   serializeJson(doc, buffer, bufferSize);
   Log::debugAsync(PSTR("%s"), buffer);
-  publish(buildTopic(teleTopic, topicRx).c_str(), buffer, false);
+  publishSigned(buildTopic(teleTopic, topicRx), buffer);
   
   free(buffer);
 }
@@ -380,7 +444,7 @@ void MQTT_Client::sendRxFromQueue(const RxPacketMessage& msg)
   
   serializeJson(doc, buffer, bufferSize);
   Log::debugAsync(PSTR("%s"), buffer);
-  publish(buildTopic(teleTopic, topicRx).c_str(), buffer, false);
+  publishSigned(buildTopic(teleTopic, topicRx), buffer);
   
   free(buffer);
 }
@@ -527,7 +591,7 @@ void MQTT_Client::sendStatus()
 
   char buffer[1024];
   serializeJson(doc, buffer);
-  publish(buildTopic(statTopic, topicStatus).c_str(), buffer, false);
+  publishSigned(buildTopic(statTopic, topicStatus), buffer);
 }
 
 void MQTT_Client::sendAdvParameters()
@@ -538,12 +602,13 @@ void MQTT_Client::sendAdvParameters()
   char buffer[512];
   serializeJson(doc, buffer);
   Log::debug(PSTR("%s"), buffer);
-  publish(buildTopic(teleTopic, topicGet_adv_prm).c_str(), buffer, false);
+  publishSigned(buildTopic(teleTopic, topicGet_adv_prm), buffer);
 }
 
 void MQTT_Client::sendWeblogin () {
     Log::debug (PSTR ("Asking for weblogin link"));
-    if (publish (buildTopic (teleTopic, "get_weblogin").c_str (), "1", false)) {
+    // An object, because a bare number has no place for the signature. The server only looks at the topic.
+    if (publishSigned (buildTopic (teleTopic, "get_weblogin"), "{\"v\":1}")) {
         Log::debug (PSTR ("Weblogin link requested by mqtt"));
     } else {
         Log::error (PSTR ("Weblogin link request by mqtt failed"));
@@ -588,6 +653,14 @@ void MQTT_Client::manageMQTTData(char *topic, uint8_t *payload, unsigned int len
   if (!strcmp(command, commandUpdate))
   {
     OTA::update();
+    return; // no ack
+  }
+
+  if (!strcmp(command, commandStationKey))
+  {
+    // Never for all the stations at once
+    if (!global)
+      StationIdentity::getInstance().requestRegistration();
     return; // no ack
   }
 
@@ -944,6 +1017,24 @@ void MQTT_Client::manageMQTTData(char *topic, uint8_t *payload, unsigned int len
     return; // no ack
   }
 
+  if (!strcmp(command, commandNmc))
+  {
+    if (!global)
+      MqttPassword::getInstance().receive(payload, length);
+    return; // answered with tele/nmc
+  }
+
+  if (!strcmp(command, commandSetPassword))
+  {
+    uint16_t passResult = manageSetPassword((char *)payload, length);
+    if (passResult == 0)
+    {
+      Log::console(PSTR("Web console password updated, restarting..."));
+      ESP.restart(); // never returns
+    }
+    result = passResult; // fall through to publish the error ack
+  }
+
 
   if (!strcmp(command, commandGetAdvParameters))
   {
@@ -1044,6 +1135,31 @@ void MQTT_Client::manageSetName(char *payload, size_t payload_len)
     Log::debug(PSTR("Invalid format"));
   }
     
+}
+
+uint16_t MQTT_Client::manageSetPassword(char *payload, size_t payload_len)
+{
+  StaticJsonDocument<96> doc;
+  DeserializationError error = deserializeJson(doc, payload, payload_len);
+
+  if (error || !doc.is<JsonObject>() || !doc.containsKey("pass") || !doc["pass"].is<const char*>())
+  {
+    Log::debug(PSTR("set_password: invalid payload"));
+    return 1;
+  }
+
+  const char* pass = doc["pass"];
+  size_t len = strlen(pass);
+  if (len < 8 || len > 32)
+  {
+    Log::debug(PSTR("set_password: invalid length"));
+    return 2;
+  }
+
+  if (!ConfigManager::getInstance().setWebPassword(pass))
+    return 1;
+
+  return 0;
 }
 
 
@@ -1164,10 +1280,22 @@ void MQTT_Client::remoteGoToSiesta(char *payload, size_t payload_len)
 
 
 
+// Commands with passwords, tokens or keys ("nm": new MQTT credentials). The log is visible in the
+// serial port and in the web console
+static bool hasSecret(const char *topic)
+{
+  const char *command = strrchr(topic, '/');
+  command = command ? command + 1 : topic;
+  return !strcmp(command, "set_password") || !strcmp(command, "weblogin") || !strncmp(command, "nm", 2);
+}
+
 // Helper class to use as a callback
 void manageMQTTDataCallback(char *topic, uint8_t *payload, unsigned int length)
 {
-  Log::debugAsync(PSTR("Received MQTT message: %s : %.*s"), topic, length, payload);
+  if (hasSecret(topic))
+    Log::debugAsync(PSTR("Received MQTT message: %s (%u bytes)"), topic, length);
+  else
+    Log::debugAsync(PSTR("Received MQTT message: %s : %.*s"), topic, length, payload);
   MQTT_Client::getInstance().manageMQTTData(topic, payload, length);
 }
 

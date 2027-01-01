@@ -77,8 +77,10 @@ enum boardNum
   HELTEC_LORA32_V3 = 0,
   ESP32S3_SX1278_LF,
   TTGO_TBEAM_SX1262,
-  LILYGO_T3S3_SX1280,
   ESP32S3_LR1121,
+  LILYGO_T3S3_SX1280,
+  ESP32S3_LR2021,
+  EORA_PI_V1_SX1268,
  #elif CONFIG_IDF_TARGET_ESP32C3
   HELTEC_LORA32_HTCT62 = 0,
   ESP32C3_SX1278_LF,
@@ -170,7 +172,7 @@ public:
   const char *getMqttPass() { return mqttPass; }
   float getLatitude() { return atof(latitude); }
   float getLongitude() { return atof(longitude); }
-  const char *getTZ() { return tz + 3; } // +3 removes the first 3 digits used for time zone deduplication
+  const char *getTZ() { return strlen(tz) > 3 ? tz + 3 : "GMT0"; } // +3 removes the first 3 digits used for time zone deduplication
   uint8_t getBoard() { return atoi(board); }
   uint8_t getOledBright() { return atoi(oledBright); }
   bool getAllowTx() { return !strcmp(allowTx, CB_SELECTED_STR); }
@@ -229,7 +231,8 @@ public:
     strncpy(getThingNameParameter()->valueBuffer, buffer, IOTWEBCONF_WORD_LEN);
     this->saveConfig();
   }
-  
+  bool setWebPassword(const char *pass);
+
   void setBoardTemplate (const char* boardTemplateStr)
   {
     strcpy(boardTemplate, boardTemplateStr);
@@ -264,6 +267,7 @@ public:
       askForWeblogin = false;
       return asked;
   };
+  void checkScheduledRestart();
 
 private:
   class GSConfigHtmlFormatProvider : public iotwebconf2::HtmlFormatProvider
@@ -323,6 +327,7 @@ private:
   AdvancedConfig advancedConf;
   char savedThingName[IOTWEBCONF_WORD_LEN] = "";
   bool remoteSave = false;
+  unsigned long restartAt = 0;
   char latitude[COORDINATE_LENGTH] = "";
   char longitude[COORDINATE_LENGTH] = "";
   char tz[TZ_LENGTH] = "";

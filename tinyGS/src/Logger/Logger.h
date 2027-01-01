@@ -23,10 +23,13 @@
 #include "Arduino.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 
 #define MAX_LOG_SIZE 4000
+#ifndef LOG_LEVEL
 #define LOG_LEVEL    LOG_LEVEL_NONE
+#endif
 #define MAX_ASYNC_LOG_SIZE 320
 #define LOG_QUEUE_SIZE 30
 
@@ -45,7 +48,8 @@ public:
   static void error(const char* logData, ...);
   static void info(const char* logData, ...);
   static void debug(const char* logData, ...);
-  static void getLog(uint32_t idx, char** entry_pp, size_t* len_p);
+  // Copies a line of the log. False if it is not there.
+  static bool getLog(uint32_t idx, String& entry);
   static char getLogIdx();
   static void setLogLevel(LoggingLevels level);
   static void log_packet(uint8_t *packet, size_t size);

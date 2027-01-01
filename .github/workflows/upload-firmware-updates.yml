@@ -1,0 +1,179 @@
+name: Upload Firmware Updates
+
+# Builds the OTA binaries from a version tag and copies them to the
+# firmware-updates directory of the chosen server. Setup: doc/upload-firmware-updates.md
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag to build, for example 2701011'
+        required: true
+      environment:
+        description: 'Server to upload to, and API the firmware connects to'
+        type: choice
+        options:
+          - production
+          - test
+        default: production
+      overwrite:
+        description: 'Replace the files if this version is already on the server'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upload-firmware-updates
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.commit.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # all the tags
+          persist-credentials: false
+      - name: Resolve tag and firmware version
+        id: commit
+        env:
+          TAG: ${{ inputs.tag }}
+          TARGET: ${{ inputs.environment }}
+        run: |
+          if [[ ! "$TAG" =~ ^[0-9]+$ ]]; then
+            echo "::error::The tag must be a version number, like 2701011"
+            exit 1
+          fi
+          if ! SHA=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}"); then
+            echo "::error::Tag '$TAG' not found in $GITHUB_REPOSITORY"
+            exit 1
+          fi
+          VERSION=$(git show "$SHA:tinyGS/src/Status.h" | sed -nE 's/^[[:space:]]*const uint32_t version = ([0-9]+);.*/\1/p')
+          if [[ "$VERSION" != "$TAG" ]]; then
+            echo "::error::Tag '$TAG' has firmware version '$VERSION' in tinyGS/src/Status.h"
+            exit 1
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Firmware **$VERSION** ($TARGET) at \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - env: ESP32
+            prefix: firmware
+          - env: ESP32-S3
+            prefix: firmware_s3
+          - env: ESP32-C3
+            prefix: firmware_c3
+    steps:
+      - name: Checkout commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0 # git describe needs the tags
+          persist-credentials: false
+      - name: Cache PlatformIO
+        uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-platformio-${{ matrix.env }}-${{ hashFiles('platformio.ini') }}
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Install PlatformIO
+        run: pip install platformio
+      - name: Build
+        env:
+          PLATFORMIO_BUILD_FLAGS: ${{ inputs.environment == 'test' && '-DTEST_API=1' || '' }}
+        run: pio run -e ${{ matrix.env }}
+      - name: Rename binary
+        env:
+          NAME: ${{ matrix.prefix }}_${{ needs.resolve.outputs.version }}.bin
+        run: |
+          mkdir out
+          cp ".pio/build/${{ matrix.env }}/firmware.bin" "out/$NAME"
+      - name: Archive binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.env }}
+          path: out/*.bin
+          if-no-files-found: error
+
+  # Only this job sees the secrets, and it runs no code from the built commit.
+  upload:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: firmware-*
+          path: out
+          merge-multiple: true
+      - name: Connect to network
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_KEY }}
+          version: latest
+          args: "--login-server ${{ secrets.TAILSCALE_LOGIN_SERVER }}"
+          hostname: "github-ci-firmware"
+      - name: Upload binaries
+        env:
+          SSH_KEY: ${{ secrets.FIRMWARE_SSH_KEY }}
+          PROD_HOST: ${{ secrets.FIRMWARE_PROD_SSH_HOST }}
+          PROD_HOST_KEY: ${{ secrets.FIRMWARE_PROD_SSH_HOST_KEY }}
+          TEST_HOST: ${{ secrets.FIRMWARE_TEST_SSH_HOST }}
+          TEST_HOST_KEY: ${{ secrets.FIRMWARE_TEST_SSH_HOST_KEY }}
+          SSH_USER: ${{ secrets.FIRMWARE_SSH_USER }}
+          TARGET: ${{ inputs.environment }}
+          OVERWRITE: ${{ inputs.overwrite }}
+        run: |
+          case "$TARGET" in
+            production) SSH_HOST=$PROD_HOST SSH_HOST_KEY=$PROD_HOST_KEY ;;
+            test) SSH_HOST=$TEST_HOST SSH_HOST_KEY=$TEST_HOST_KEY ;;
+          esac
+          : "${SSH_HOST:?host secret not set for $TARGET}"
+          : "${SSH_HOST_KEY:?host key secret not set for $TARGET}"
+
+          install -m 700 -d ~/.ssh
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/firmware_key)
+          printf '%s %s\n' "$SSH_HOST" "$SSH_HOST_KEY" > ~/.ssh/firmware_known_hosts
+          export RSYNC_RSH="ssh -i $HOME/.ssh/firmware_key -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/firmware_known_hosts"
+
+          # The key is locked to the firmware-updates directory, which is "." here
+          DEST="$SSH_USER@$SSH_HOST:."
+          OPTS=(--times --chmod=F644)
+
+          if [[ "$OVERWRITE" != "true" ]]; then
+            # Dry run first, so that either all the files are copied or none
+            OPTS+=(--ignore-existing)
+            PENDING=$(rsync "${OPTS[@]}" --dry-run --ignore-times --out-format='%n' out/*.bin "$DEST")
+            for FILE in out/*.bin; do
+              if ! grep -qxF "$(basename "$FILE")" <<< "$PENDING"; then
+                echo "::error::$(basename "$FILE") is already on the server. Nothing was copied; enable 'overwrite' to replace it"
+                exit 1
+              fi
+            done
+          fi
+
+          rsync "${OPTS[@]}" --ignore-times --itemize-changes out/*.bin "$DEST"
+          {
+            echo
+            echo '```'
+            (cd out && sha256sum -- *.bin)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/firmware_key

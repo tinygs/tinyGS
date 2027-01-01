@@ -18,6 +18,7 @@
 */
 
 #include "./ConfigManager.h"
+#include "../Identity/MqttPassword.h"
 #include "../Mqtt/MQTT_Client.h"
 #include "../Logger/Logger.h"
 #include "../Radio/Radio.h"
@@ -58,6 +59,8 @@ ConfigManager::ConfigManager()
   {      0x3c,       17,        18,     UNUSED,         0,         3,      RADIO_SX1262,   10,   UNUSED,    1,       4,    5,      13,     11,    12,     1.6f,   UNUSED, UNUSED, "433 Mhz TTGO T-Beam Sup SX1262 V1.0"    }, // SX1268 @ Stephen
   {      0x3c,       18,        17,       21,           0,        35,      RADIO_LR1121,    8,   UNUSED,   14,      13,   12,      11,     10,     9,     1.8f,   UNUSED, UNUSED, "EBYTE EoRa-HUB ESP32S3 + LR1121"    }, // LR1121 @ G4lile0
   {      0x3c,       17,        18,     UNUSED,         0,        37,      RADIO_SX1280,    7,   UNUSED,    9,   UNUSED,   8,       3,      6,     5,     0.0f,       21,     10, "2.4Ghz LILYGO SX1280"    }, // SX1280 @ K4KDR
+  {      0x3c,       17,        18,     UNUSED,         0,        35,      RADIO_LR2021,    8,      6,     14,      13,  12,      11,     10,     9,      0.0f,   UNUSED, UNUSED,  "Custom ESP32-S3 433MHz + LR2021"     },  // SX1278 @g4lile0
+  {      0x3c,       18,        17,       21,           0,        37,      RADIO_SX1268,    7,   UNUSED,   33,      34,    8,       3,      6,     5,     0.0f,   UNUSED, UNUSED, "433 Mhz EBYTE EoRa-PI V1 SX1268"    },  // SX1268
 
   #elif CONFIG_IDF_TARGET_ESP32C3
   {      0x3c,        0,        1,       UNUSED,        20,       21,      RADIO_SX1262,    8,   UNUSED,    3,      4,     5,       6,      7,    10,     1.6f,    UNUSED, UNUSED, "433MHz HELTEC LORA32 HT-CT62 SX1262" },  // SX1262  @gargomoma
@@ -428,17 +431,9 @@ void ConfigManager::handleRefreshConsole()
     }
     do
     {
-      char *tmp;
-      size_t len;
-      Log::getLog(counter, &tmp, &len);
-      if (len)
-      {
-        char stemp[len + 1];
-        memcpy(stemp, tmp, len);
-        stemp[len - 1] = '\n';
-        stemp[len] = '\0';
-        server.sendContent(stemp);
-      }
+      String line;
+      if (Log::getLog(counter, line))
+        server.sendContent(line + "\n");
       counter++;
       counter &= 0xFF;
       if (!counter)
@@ -671,7 +666,23 @@ void ConfigManager::resetAllConfig()
   modemStartup[0] = '\0';
   advancedConfig[0] = '\0';
 
+  MqttPassword::getInstance().erase();
   saveConfig();
+}
+
+bool ConfigManager::setWebPassword(const char *pass)
+{
+  size_t len = pass ? strlen(pass) : 0;
+  if (len < 8 || len > 32)
+    return false;
+
+  iotwebconf2::Parameter *param = getApPasswordParameter();
+  strncpy(param->valueBuffer, pass, param->getLength());
+  param->valueBuffer[param->getLength() - 1] = '\0';
+
+  this->saveConfig();
+  Log::console(PSTR("Web console password updated"));
+  return true;
 }
 
 boolean ConfigManager::init()
@@ -764,7 +775,7 @@ void ConfigManager::boardDetection()
 
 void ConfigManager::printConfig()
 {
-  Log::debug(PSTR("MQTT Port: %u\nMQTT Server: %s\nMQTT Pass: %s\nLatitude: %f\nLongitude: %f"), getMqttPort(), getMqttServer(), getMqttPass(), getLatitude(), getLongitude());
+  Log::debug(PSTR("MQTT Port: %u\nMQTT Server: %s\nLatitude: %f\nLongitude: %f"), getMqttPort(), getMqttServer(), getLatitude(), getLongitude());
   Log::debug(PSTR("tz: %s\nOLED Bright: %u\nTX %s"), getTZ(),  getOledBright(), getAllowTx() ? "Enable" : "Disable");
   if (getBoardTemplate()[0] != '\0') 
     Log::debug(PSTR("board_template: %s"),getBoardTemplate());
@@ -834,12 +845,23 @@ void ConfigManager::printConfig()
 //     }
 // }
 
+void ConfigManager::checkScheduledRestart()
+{
+  if (restartAt != 0 && millis() > restartAt)
+  {
+    ESP.restart();
+  }
+}
+
 void ConfigManager::configSavedCallback()
 {
   // If the station name changes we have to restart as it is considered a different station
   if (strcmp(getThingName(), savedThingName))
   {
-    ESP.restart();
+    // Deferred restart: the web console must deliver its confirmation page
+    // before the connection goes down (checkScheduledRestart in loop()).
+    const unsigned long RESTART_FLUSH_DELAY_MS = 1000;
+    restartAt = millis() + RESTART_FLUSH_DELAY_MS;
   }
 
   if (!remoteSave) // remote save is set to true when saving programatically, it's false if the callback comes from web

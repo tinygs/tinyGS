@@ -187,6 +187,21 @@ void Log::debug(const char* formatP, ...)
   AddLog(LOG_LEVEL_DEBUG, buffer);
 }
 
+// The log task and the tasks that log directly share the buffer: only one can use it at a time.
+// Created with the first message, before there is any other task.
+class LogLock
+{
+public:
+  LogLock() { if (handle()) xSemaphoreTake(handle(), portMAX_DELAY); }
+  ~LogLock() { if (handle()) xSemaphoreGive(handle()); }
+private:
+  static SemaphoreHandle_t handle()
+  {
+    static SemaphoreHandle_t mutex = xSemaphoreCreateMutex();
+    return mutex;
+  }
+};
+
 // Based on arendst/Tasmota addLog (support.ino)
 void Log::AddLog(Log::LoggingLevels level, const char* logData)
 {
@@ -196,13 +211,16 @@ void Log::AddLog(Log::LoggingLevels level, const char* logData)
   char timeStr[10];  // "13:45:21 "
   time_t currentTime = time (NULL);
   if (currentTime > 0) {
-      struct tm *timeinfo = localtime (&currentTime);
-      snprintf_P (timeStr, sizeof (timeStr), "%02d:%02d:%02d ", timeinfo->tm_hour, timeinfo->tm_min, timeinfo->tm_sec);
+      struct tm timeinfo;
+      localtime_r (&currentTime, &timeinfo);
+      snprintf_P (timeStr, sizeof (timeStr), "%02d:%02d:%02d ", timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
   }
   else {
       timeStr[0] = '\0';
   }
   
+  LogLock lock;
+
   // Serial no bloqueante - verificar espacio disponible antes de escribir
   size_t timeLen = strlen(timeStr);
   size_t dataLen = strlen(logData);
@@ -235,17 +253,17 @@ void Log::AddLog(Log::LoggingLevels level, const char* logData)
     memmove(log, it, MAX_LOG_SIZE -(it-log));  // Move buffer forward to remove oldest log line
   }
   
-  snprintf_P(log, sizeof(log), PSTR("%s%c%s%s\1"), log, logIdx++, timeStr, logData);
+  const size_t used = strlen(log);
+  snprintf_P(log + used, sizeof(log) - used, PSTR("%c%s%s\1"), logIdx++, timeStr, logData);
 
   logIdx &= 0xFF;
   if (!logIdx) 
     logIdx++;       // Index 0 is not allowed as it is the end of char string*/
 }
 
-void Log::getLog(uint32_t idx, char** entry_pp, size_t* len_p)
+bool Log::getLog(uint32_t idx, String& entry)
 {
-  char* entry_p = nullptr;
-  size_t len = 0;
+  LogLock lock;
 
   if (idx) {
     char* it = log;
@@ -253,17 +271,14 @@ void Log::getLog(uint32_t idx, char** entry_pp, size_t* len_p)
       uint32_t cur_idx = *it;
       it++;
       size_t tmp = strchrspn(it, '\1');
-      tmp++;                             // Skip terminating '\1'
       if (cur_idx == idx) {              // Found the requested entry
-        len = tmp;
-        entry_p = it;
-        break;
+        entry = "";
+        return entry.concat(it, tmp);    // A copy: the buffer moves with the next message
       }
-      it += tmp;
+      it += tmp + 1;                     // Skip terminating '\1'
     } while (it < log + MAX_LOG_SIZE && *it != '\0');
   }
-  *entry_pp = entry_p;
-  *len_p = len;
+  return false;
 }
 
 // Get span until single character in string

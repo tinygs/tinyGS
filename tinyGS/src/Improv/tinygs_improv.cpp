@@ -63,10 +63,20 @@ void TinyGSImprov::set_error (improv::Error error) {
 }
 
 std::vector<std::string> TinyGSImprov::getLocalUrl () {
+    // Improv onboarding (WiFi connection and backend registration) relies on
+    // the default console password, which is not a secret. If the console uses
+    // another one (e.g. the one the server assigns when the station is
+    // registered), announce the URL without a password so it is not exposed.
+    const char* apPassword = globalConfigManager->getApPasswordParameter ()->valueBuffer;
+    String auth = "admin";
+    if (strcmp (apPassword, "12345678") == 0) {
+        auth += ":";
+        auth += apPassword;
+    }
     return {
       // URL where user can finish onboarding or use device
       // Recommended to use website hosted by device
-      String ("http://admin:12345678@" + WiFi.localIP ().toString () + "/").c_str ()
+      String ("http://" + auth + "@" + WiFi.localIP ().toString () + "/").c_str ()
     };
 }
 
@@ -74,8 +84,17 @@ bool TinyGSImprov::connectWifi (std::string ssid, std::string password) {
     uint8_t count = 0;
 
     WiFi.enableAP (false);
+    // Power the station off before applying credentials: an in-flight connection
+    // attempt makes the driver refuse the new configuration ("sta is connecting,
+    // cannot set config"), which is common right after boot.
+    // Only when the driver is already running: on a board that has not started
+    // WiFi yet (fresh config), disconnect() fails with ESP_ERR_WIFI_NOT_INIT
+    // and, with the Arduino 3.x core, the connection that follows never
+    // reports WL_CONNECTED.
+    if (WiFi.getMode () != WIFI_OFF) {
+        WiFi.disconnect (true);
+    }
     WiFi.mode (WIFI_STA);
-    WiFi.disconnect ();
     WiFi.begin (ssid.c_str (), password.c_str ());
 
     while (WiFi.status () != WL_CONNECTED) {
@@ -91,6 +110,21 @@ bool TinyGSImprov::connectWifi (std::string ssid, std::string password) {
         count++;
     }
     set_state (improv::STATE_PROVISIONED);
+
+    // The console password must be set BEFORE announcing the URL over Improv:
+    // getLocalUrl only includes it when it is the default one.
+    char* apPassword = globalConfigManager->getApPasswordParameter ()->valueBuffer;
+    int apPasswordLength = globalConfigManager->getApPasswordParameter ()->getLength ();
+    if (strncmp (apPassword, "", apPasswordLength) == 0) {
+        strncpy (apPassword, "12345678", apPasswordLength);
+        Serial.println("AP password was empty");
+    }
+    if (strcmp (apPassword, "12345678") == 0) {
+        Serial.printf ("AP password: %s\n", apPassword);
+    } else {
+        Serial.println ("AP password: <hidden>");
+    }
+
     std::vector<uint8_t> data = improv::build_rpc_response (improv::WIFI_SETTINGS, getLocalUrl (), false);
     send_response (data);
 
@@ -102,13 +136,6 @@ bool TinyGSImprov::connectWifi (std::string ssid, std::string password) {
     if (strncmp (stationName, "", stationNameLength) == 0) {
         strncpy (stationName, "TinyGS_Improv", stationNameLength);
         Serial.println("Station name was empty");
-    }
-    char* apPassword = globalConfigManager->getApPasswordParameter ()->valueBuffer;
-    int apPasswordLength = globalConfigManager->getApPasswordParameter ()->getLength ();
-    Serial.printf("AP password: %s\n", apPassword);
-    if (strncmp (apPassword, "", apPasswordLength) == 0) {
-        strncpy (apPassword, "12345678", apPasswordLength);
-        Serial.println("AP password was empty");
     }
     globalConfigManager->saveConfig ();
     delay (100);
@@ -210,17 +237,36 @@ bool TinyGSImprov::onCommandCallback (improv::ImprovCommand cmd) {
 
 void TinyGSImprov::onErrorCallback (improv::Error err) {}
 
+void TinyGSImprov::expirePartialFrame () {
+    if (improvBufferPosition > 0 &&
+        millis () - improvLastByteAt > PARTIAL_FRAME_TIMEOUT_MS) {
+        improvBufferPosition = 0;
+    }
+}
+
 void TinyGSImprov::handleImprovPacket () {
     while (Serial.available () > 0) {
         uint8_t b = Serial.read ();
+        improvLastByteAt = millis ();
 
         if (parse_improv_serial_byte (improvBufferPosition, b, improvBuffer,
                                       std::bind (&TinyGSImprov::onCommandCallback, this, _1),
                                       std::bind (&TinyGSImprov::onErrorCallback, this, _1)) &&
             (improvBufferPosition < IMPROV_BUFFER_SIZE)) { // Avoid buffer overflow
                 improvBuffer[improvBufferPosition++] = b;
+                // frame complete (10 bytes header+checksum plus payload): reset and
+                // hand the remaining bytes back to the serial dispatcher
+                if (improvBufferPosition >= 10 &&
+                    improvBufferPosition == 10 + improvBuffer[8]) {
+                    improvBufferPosition = 0;
+                    break;
+                }
+        } else if (b == 'I') {
+            improvBuffer[0] = b; // frame aborted mid-way: resync on a fresh magic byte
+            improvBufferPosition = 1;
         } else {
             improvBufferPosition = 0;
+            break; // not part of an improv frame: let the dispatcher handle it
         }
     }
 }
