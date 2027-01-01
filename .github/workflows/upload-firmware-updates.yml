@@ -1,9 +1,14 @@
 name: Upload Firmware Updates
 
-# Builds the OTA binaries from a version tag and copies them to the
-# firmware-updates directory of the chosen server. Setup: doc/upload-firmware-updates.md
+# Copies the OTA binaries of a version to the firmware-updates directory of a server:
+# - when a release is published, its own binaries, to production
+# - on demand, the ones it builds from a version tag, to the chosen server
+# Setup: doc/upload-firmware-updates.md
 
 on:
+  workflow_run:
+    workflows: ["Build Firmware"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
@@ -30,6 +35,12 @@ concurrency:
 
 jobs:
   resolve:
+    # After "Build Firmware", only if it has added the binaries to a release. Not in the forks
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.repository == 'tinygs/tinyGS' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'release')
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
@@ -43,8 +54,10 @@ jobs:
       - name: Resolve tag and firmware version
         id: commit
         env:
-          TAG: ${{ inputs.tag }}
-          TARGET: ${{ inputs.environment }}
+          # The branch of a run started by a release is its tag
+          TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+          TARGET: ${{ inputs.environment || 'production' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ ! "$TAG" =~ ^[0-9]+$ ]]; then
             echo "::error::The tag must be a version number, like 2701011"
@@ -59,12 +72,20 @@ jobs:
             echo "::error::Tag '$TAG' has firmware version '$VERSION' in tinyGS/src/Status.h"
             exit 1
           fi
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" ]]; then
+            PRERELEASE=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)
+            if [[ "$PRERELEASE" != "false" ]]; then
+              echo "::notice::$TAG is a pre-release. Nothing is copied"
+              exit 0
+            fi
+          fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Firmware **$VERSION** ($TARGET) at \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: resolve
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -112,10 +133,31 @@ jobs:
 
   # Only this job sees the secrets, and it runs no code from the built commit.
   upload:
-    needs: build
+    needs: [resolve, build]
+    # A release does not build anything. Without "sha" there is nothing to copy
+    if: >
+      !cancelled() && needs.resolve.outputs.sha != '' &&
+      (needs.build.result == 'success' ||
+       (github.event_name == 'workflow_run' && needs.build.result == 'skipped'))
     runs-on: ubuntu-latest
     steps:
-      - name: Download binaries
+      - name: Download binaries of the release
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          mkdir out
+          while read -r BOARD PREFIX; do
+            gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" \
+              --pattern "tinygs-$BOARD-$VERSION-ota.bin" --output "out/${PREFIX}_$VERSION.bin"
+          done <<'EOF'
+          ESP32 firmware
+          ESP32-S3 firmware_s3
+          ESP32-C3 firmware_c3
+          EOF
+      - name: Download built binaries
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/download-artifact@v8
         with:
           pattern: firmware-*
@@ -136,7 +178,7 @@ jobs:
           TEST_HOST: ${{ secrets.FIRMWARE_TEST_SSH_HOST }}
           TEST_HOST_KEY: ${{ secrets.FIRMWARE_TEST_SSH_HOST_KEY }}
           SSH_USER: ${{ secrets.FIRMWARE_SSH_USER }}
-          TARGET: ${{ inputs.environment }}
+          TARGET: ${{ inputs.environment || 'production' }}
           OVERWRITE: ${{ inputs.overwrite }}
         run: |
           case "$TARGET" in
