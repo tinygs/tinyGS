@@ -126,7 +126,7 @@ jobs:
           cat "web_bin/${DIR}/manifest.json"
 
       - name: Checkout web installer repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: ${{ secrets.WEB_INSTALLER_REPO }}
           token: ${{ secrets.WEB_INSTALLER_TOKEN }}
