@@ -1,10 +1,17 @@
 # Upload Firmware Updates workflow
 
-`.github/workflows/upload-firmware-updates.yml` builds the ESP32, ESP32-S3 and
-ESP32-C3 OTA binaries from the chosen version tag and copies them over
-Tailscale and SSH to the `firmware-updates` directory of the chosen server.
+`.github/workflows/upload-firmware-updates.yml` copies the ESP32, ESP32-S3 and
+ESP32-C3 OTA binaries of a version over Tailscale and SSH to the
+`firmware-updates` directory of a server. It runs in two ways:
+
+- **When a release is published** in `tinygs/tinyGS`, after "Build Firmware" ends. It
+  copies the `-ota.bin` files of the release to production, without building them
+  again. Pre-releases are ignored.
+- **On demand**, it builds the chosen version tag and copies it to the chosen server.
 
 It only copies files. Which station gets which file is still decided by the server.
+
+On demand, the environment sets the server and the build:
 
 | Environment            | Server        | Build                        |
 | ---------------------- | ------------- | ---------------------------- |
@@ -13,8 +20,8 @@ It only copies files. Which station gets which file is still decided by the serv
 
 The files are `firmware_<version>.bin` (ESP32), `firmware_s3_<version>.bin` and
 `firmware_c3_<version>.bin`. `<version>` is the tag, which must
-be the same number as in `tinyGS/src/Status.h`; otherwise nothing is built. If any of them is already on the server nothing is copied, unless
-`overwrite` is enabled.
+be the same number as in `tinyGS/src/Status.h`; otherwise nothing is copied. If any of them is already on the server nothing is
+copied either, and the run fails, unless it was started on demand with `overwrite` enabled.
 
 ## Setup
 
@@ -60,7 +67,7 @@ logs and those of a public repository can be read by anyone.
 | `FIRMWARE_TEST_SSH_HOST`     | Tailscale address of `test-tinygs`                  |
 | `FIRMWARE_TEST_SSH_HOST_KEY` | Host key of `test-tinygs`, as `ssh-ed25519 AAAA...` |
 
-## Running it
+## Running it on demand
 
 GitHub only offers the workflow once the file is in the default branch of the
 repository. The built commit does not need to contain it.
