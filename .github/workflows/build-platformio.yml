@@ -49,6 +49,28 @@ jobs:
           pip install --upgrade platformio esptool
       - name: Run PlatformIO
         run: pio run -e ${{ matrix.env }}
+      - name: Check that the firmware fits
+        # The bootloader rejects an image bigger than its partition, and the board does not start
+        working-directory: .pio/build/${{ matrix.env }}
+        run: |
+          python - <<'EOF'
+          import os, struct, sys
+
+          table = open("partitions.bin", "rb").read()
+          apps = []
+          for i in range(0, len(table), 32):
+              magic, kind, _, _, size = struct.unpack("<HBBII", table[i:i + 12])
+              if magic != 0x50AA:
+                  break
+              if kind == 0:  # app
+                  apps.append(size)
+          if not apps:
+              sys.exit("::error::No app partition found")
+          size, limit = os.path.getsize("firmware.bin"), min(apps)
+          print(f"Firmware: {size} bytes, partition: {limit} bytes, free: {limit - size} bytes")
+          if size > limit:
+              sys.exit(f"::error::The firmware is {size - limit} bytes too big for its partition")
+          EOF
       - name: Determine tag
         id: tag
         run: |
