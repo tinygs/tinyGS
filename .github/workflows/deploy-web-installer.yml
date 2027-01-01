@@ -151,7 +151,7 @@ jobs:
           # Only insert if not already present
           if ! grep -q "${DIR}" "$INDEX"; then
             # Remove any existing 'selected' attribute from other options first
-            sed -i 's/ selected / /g; s/ selected>//g; s/ selected$//g' "$INDEX"
+            sed -i 's/ selected / /g; s/ selected>/>/g; s/ selected$//g' "$INDEX"
             sed -i "s|<optgroup label=\"Release\">|<optgroup label=\"Release\">\n${NEW_OPTION}|" "$INDEX"
             echo "Inserted option for ${TAG} into index.html"
           else
