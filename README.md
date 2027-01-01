@@ -6,7 +6,7 @@ TinyGS is an open network of Ground Stations distributed around the world to rec
 
 # Hardware
 
-This project is based on ESP32 boards and currently it is compatible with sx126x and sx127x LoRa modules but we plan to support more radio modules in the future.
+This project is based on ESP32 boards and currently it is compatible with sx126x, sx127x, SX1280, LR1121 and LR2021 radio modules.
 
 Currently we are officially supporting the following proven LoRa boards:
 
@@ -24,7 +24,28 @@ Currently we are officially supporting the following proven LoRa boards:
 - **ESP32-S3 150–960Mhz - HELTEC LORA32 V3 SX1262**
 - **ESP32-S3 433Mhz Custom ESP32-S3 433MHz SX1278**
 
-However, any ESP32 board with sx126x or sx127x module can be configured using templates. You can find more info about them [here](https://github.com/G4lile0/tinyGS/wiki/Board-Templates).
+The firmware also includes the configuration of these boards:
+
+- **LILYGO T3 V1.6.1 (433MHz &amp; 868-915MHz versions, also 868-915MHz with TCXO)**
+- **T-BEAM V1.0 SX1268 (433MHz)**
+- **ESP32 dev board + SX1280 (2.4GHz, custom build)**
+- **ESP32-S3 - Heltec Wireless Stick Lite V3 SX1262 (150–960MHz, no OLED)**
+- **ESP32-S3 - TTGO T-Beam Supreme SX1262 (433MHz)**
+- **ESP32-S3 - LILYGO T3-S3 SX1280 (2.4GHz)**
+- **ESP32-S3 - EBYTE EoRa-HUB LR1121**
+- **ESP32-S3 - EBYTE EoRa-PI V1 SX1268 (433MHz)**
+- **ESP32-S3 - Waveshare ESP32-S3-ETH + Pico-LoRa SX1262 (Ethernet, no OLED)**
+- **ESP32-S3 dev board + LR2021 (433MHz, custom build)**
+- **ESP32-C3 - Heltec HT-CT62 SX1262 (433MHz)**
+- **ESP32-C3 dev board + SX1278 (433MHz, custom build)**
+
+These boards have no radio of their own, so the radio module has to be configured using a template:
+
+- **WT32-ETH01 / WT32-ETH02 (Ethernet)**
+- **ESP32-S3 - Waveshare ESP32-S3-ETH (Ethernet)**
+- **ESP32-C6 dev board**
+
+However, any ESP32 board with one of the radio modules above can be configured using templates. You can find more info about them [here](https://github.com/G4lile0/tinyGS/wiki/Board-Templates).
 
 # Install
 
