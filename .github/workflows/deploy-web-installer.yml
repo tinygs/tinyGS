@@ -55,75 +55,58 @@ jobs:
 
           ls -la bin_staging/
 
-      - name: Rename binaries to web installer convention
+      - name: Create the installer files
+        env:
+          TAG: ${{ steps.tag.outputs.TAG }}
+          DIR: ${{ steps.tag.outputs.DIR }}
         run: |
-          TAG="${{ steps.tag.outputs.TAG }}"
-          DIR="${{ steps.tag.outputs.DIR }}"
-          mkdir -p "web_bin/${DIR}"
+          python3 - <<'EOF'
+          # The full image is blank where the board keeps its settings (the nvs partition), so
+          # flashing it in one piece deletes the WiFi, the credentials and the station key.
+          # It is split in two parts that leave that partition out. Users can still choose to
+          # erase the board in the installer.
+          import json, os, struct
 
-          # Map PlatformIO env names → chipFamily names used in manifest.json
-          # Convention: esp32_<tag>_merged.bin  (matching existing releases)
-          declare -A CHIP_MAP=(
-            ["ESP32"]="esp32"
-            ["ESP32-S3"]="esp32_s3"
-            ["ESP32-C3"]="esp32_c3"
-          )
+          TABLE, SECTOR = 0x8000, 0x1000
+          tag, folder = os.environ["TAG"], "web_bin/" + os.environ["DIR"]
+          os.makedirs(folder, exist_ok=True)
 
-          for ENV in "${!CHIP_MAP[@]}"; do
-            SRC="bin_staging/tinygs-${ENV}-${TAG}-full.bin"
-            DST="web_bin/${DIR}/${CHIP_MAP[$ENV]}_${TAG}_merged.bin"
-            if [[ -f "$SRC" ]]; then
-              cp "$SRC" "$DST"
-              echo "Copied: $SRC → $DST"
-            else
-              echo "WARNING: $SRC not found, skipping"
-            fi
-          done
+          def nvs_range(image):
+              for i in range(TABLE, TABLE + 0xC00, 32):
+                  magic, kind, subtype, offset, size = struct.unpack("<HBBII", image[i:i + 12])
+                  if magic != 0x50AA:
+                      break
+                  if (kind, subtype) == (1, 2):  # data, nvs
+                      return offset, offset + size
+              raise SystemExit("::error::No nvs partition found")
 
-          ls -la "web_bin/${DIR}/"
+          builds = []
+          # chipFamily names of https://esphome.github.io/esp-web-tools/
+          for family in ("ESP32", "ESP32-S3", "ESP32-C3", "ESP32-C6"):
+              source = f"bin_staging/tinygs-{family}-{tag}-full.bin"
+              if not os.path.isfile(source):
+                  print(f"WARNING: {source} not found, skipping")
+                  continue
+              with open(source, "rb") as f:
+                  image = f.read()
+              start, end = nvs_range(image)
+              if start % SECTOR or end % SECTOR or set(image[start:end]) != {0xFF} or len(image) <= end:
+                  raise SystemExit(f"::error::{source} cannot be split around its nvs partition")
+              parts = []
+              for name, offset, data in (("boot", 0, image[:start]), ("app", end, image[end:])):
+                  path = f"{family.lower().replace('-', '_')}_{tag}_{name}.bin"
+                  with open(f"{folder}/{path}", "wb") as f:
+                      f.write(data)
+                  parts.append({"path": path, "offset": offset})
+                  print(f"{path}: {offset:#x}-{offset + len(data):#x}")
+              builds.append({"chipFamily": family, "parts": parts})
+          if not builds:
+              raise SystemExit(f"::error::No binaries found for {tag}")
 
-      - name: Generate manifest.json
-        run: |
-          TAG="${{ steps.tag.outputs.TAG }}"
-          DIR="${{ steps.tag.outputs.DIR }}"
-
-          # Map env name → ESP Web Tools chipFamily string
-          # https://esphome.github.io/esp-web-tools/
-          declare -A FAMILY_MAP=(
-            ["ESP32"]="ESP32"
-            ["ESP32-S3"]="ESP32-S3"
-            ["ESP32-C3"]="ESP32-C3"
-          )
-          declare -A CHIP_MAP=(
-            ["ESP32"]="esp32"
-            ["ESP32-S3"]="esp32_s3"
-            ["ESP32-C3"]="esp32_c3"
-          )
-
-          # Build the builds array, only for binaries that actually exist
-          BUILDS="["
-          FIRST=true
-          for ENV in ESP32 ESP32-S3 ESP32-C3; do
-            BIN="${CHIP_MAP[$ENV]}_${TAG}_merged.bin"
-            if [[ -f "web_bin/${DIR}/${BIN}" ]]; then
-              [[ "$FIRST" == "false" ]] && BUILDS+=","
-              BUILDS+="{\"chipFamily\":\"${FAMILY_MAP[$ENV]}\",\"parts\":[{\"path\":\"${BIN}\",\"offset\":0}]}"
-              FIRST=false
-            fi
-          done
-          BUILDS+="]"
-
-          cat > "web_bin/${DIR}/manifest.json" <<EOF
-          {
-            "name": "tinyGS",
-            "version": "${TAG}",
-            "new_install_prompt_erase": true,
-            "builds": ${BUILDS}
-          }
+          manifest = {"name": "tinyGS", "version": tag, "new_install_prompt_erase": True, "builds": builds}
+          with open(f"{folder}/manifest.json", "w") as f:
+              f.write(json.dumps(manifest, indent=2) + "\n")
           EOF
-
-          echo "Generated manifest:"
-          cat "web_bin/${DIR}/manifest.json"
 
       - name: Checkout web installer repository
         uses: actions/checkout@v7
@@ -135,6 +118,7 @@ jobs:
       - name: Copy new release into web installer
         run: |
           DIR="${{ steps.tag.outputs.DIR }}"
+          rm -rf "web_installer_repo/bin/${DIR}"
           mkdir -p "web_installer_repo/bin/${DIR}"
           cp -r "web_bin/${DIR}/." "web_installer_repo/bin/${DIR}/"
 
