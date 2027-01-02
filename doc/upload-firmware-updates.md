@@ -1,7 +1,7 @@
 # Upload Firmware Updates workflow
 
-`.github/workflows/upload-firmware-updates.yml` copies the ESP32, ESP32-S3 and
-ESP32-C3 OTA binaries of a version over Tailscale and SSH to the
+`.github/workflows/upload-firmware-updates.yml` copies the ESP32, ESP32-S3,
+ESP32-C3 and ESP32-C6 OTA binaries of a version over Tailscale and SSH to the
 `firmware-updates` directory of a server. It runs in two ways:
 
 - **When a release is published** in `tinygs/tinyGS`, after "Build Firmware" ends. It
@@ -18,8 +18,9 @@ On demand, the environment sets the server and the build:
 | `production` (default) | `main`        | As is                        |
 | `test`                 | `test-tinygs` | With `TEST_API=1` (test API) |
 
-The files are `firmware_<version>.bin` (ESP32), `firmware_s3_<version>.bin` and
-`firmware_c3_<version>.bin`. `<version>` is the tag, which must
+The files are `firmware_<version>.bin` (ESP32), `firmware_s3_<version>.bin`,
+`firmware_c3_<version>.bin` and `firmware_c6_<version>.bin`. The last one is left out in
+the versions that do not support the ESP32-C6. `<version>` is the tag, which must
 be the same number as in `tinyGS/src/Status.h`; otherwise nothing is copied. If any of them is already on the server nothing is
 copied either, and the run fails, unless it was started on demand with `overwrite` enabled.
 

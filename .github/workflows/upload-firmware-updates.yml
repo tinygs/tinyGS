@@ -45,6 +45,7 @@ jobs:
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.commit.outputs.version }}
+      boards: ${{ steps.commit.outputs.boards }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -79,6 +80,12 @@ jobs:
               exit 0
             fi
           fi
+          # Older versions do not support the C6
+          BOARDS='{"env":"ESP32","prefix":"firmware"},{"env":"ESP32-S3","prefix":"firmware_s3"},{"env":"ESP32-C3","prefix":"firmware_c3"}'
+          if git show "$SHA:platformio.ini" | grep '^\[env:ESP32-C6\]' > /dev/null; then
+            BOARDS+=',{"env":"ESP32-C6","prefix":"firmware_c6"}'
+          fi
+          echo "boards=[$BOARDS]" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Firmware **$VERSION** ($TARGET) at \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
@@ -89,13 +96,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        include:
-          - env: ESP32
-            prefix: firmware
-          - env: ESP32-S3
-            prefix: firmware_s3
-          - env: ESP32-C3
-            prefix: firmware_c3
+        include: ${{ fromJSON(needs.resolve.outputs.boards) }}
     steps:
       - name: Checkout commit
         uses: actions/checkout@v7
@@ -146,16 +147,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.resolve.outputs.version }}
+          BOARDS: ${{ needs.resolve.outputs.boards }}
         run: |
           mkdir out
+          LIST=$(python3 -c 'import json, os; [print(b["env"], b["prefix"]) for b in json.loads(os.environ["BOARDS"])]')
           while read -r BOARD PREFIX; do
             gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" \
               --pattern "tinygs-$BOARD-$VERSION-ota.bin" --output "out/${PREFIX}_$VERSION.bin"
-          done <<'EOF'
-          ESP32 firmware
-          ESP32-S3 firmware_s3
-          ESP32-C3 firmware_c3
-          EOF
+          done <<< "$LIST"
       - name: Download built binaries
         if: github.event_name == 'workflow_dispatch'
         uses: actions/download-artifact@v8
