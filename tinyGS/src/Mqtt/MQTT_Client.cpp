@@ -204,6 +204,7 @@ void MQTT_Client::begin() {
   mqtt_cfg.session.last_will.msg_len = 1;
   mqtt_cfg.session.last_will.qos = 2;
   mqtt_cfg.session.last_will.retain = false;
+  mqtt_cfg.session.keepalive = keepAliveSeconds;
   mqtt_cfg.network.reconnect_timeout_ms = reconnectionInterval;
   mqtt_cfg.buffer.size = 2048;
   mqtt_cfg.buffer.out_size = 2048;
@@ -219,6 +220,7 @@ void MQTT_Client::begin() {
   mqtt_cfg.lwt_msg_len = 1;
   mqtt_cfg.lwt_qos = 2;
   mqtt_cfg.lwt_retain = 0;
+  mqtt_cfg.keepalive = keepAliveSeconds;
   mqtt_cfg.reconnect_timeout_ms = reconnectionInterval;
   mqtt_cfg.buffer_size = 2048;
   mqtt_cfg.out_buffer_size = 2048;

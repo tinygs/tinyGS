@@ -144,6 +144,8 @@ private:
   const unsigned long pingInterval = 1 * 60 * 1000;
   const unsigned long pingRetry = 2 * 1000;
   const unsigned long reconnectionInterval = 20 * 1000;
+  // The broker publishes the last will after 1.5 times this. esp-mqtt uses 120 s by default: 3 minutes to appear offline.
+  const int keepAliveSeconds = 15;
   const unsigned long randomTimeMin = 10 * 1000;
   const unsigned long randomTimeMax = 20 * 1000;
   unsigned long randomTime = 0;
